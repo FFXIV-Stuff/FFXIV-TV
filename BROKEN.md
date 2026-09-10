@@ -8,7 +8,7 @@ Last updated: 2026-07-11 (v0.5.219)
 
 ### v0.5.235 — DEADLOCK during hot-reload (game hung, crashhandler killed it)
 
-**Symptom**: Trist stepped away from the PC while v0.5.234 was actively drawing
+**Symptom**: Sansflaire stepped away from the PC while v0.5.234 was actively drawing
 in PyonPix mode. Came back to a fully frozen FFXIV window. No crash dump. No
 new dalamud.log entries after `01:09:22 yt-dlp complete`. Crash handler killed
 the process at `02:15:48` with `ERROR_BROKEN_PIPE (0x6D)` — the crash handler
@@ -17,7 +17,7 @@ unresponsive render thread.
 
 **Root cause** (inferred, not directly captured because there was no dump):
 
-While Trist was away, my `dotnet build` command dropped v0.5.235.dll on disk.
+While Sansflaire was away, my `dotnet build` command dropped v0.5.235.dll on disk.
 Dalamud's file-change watcher scheduled a plugin reload. During the reload:
 
 1. `Plugin.Dispose()` runs on the render thread.
@@ -65,7 +65,7 @@ Dalamud's file-change watcher scheduled a plugin reload. During the reload:
 
 ---
 
-### v0.5.224 — HARD CRASH (Trist's game killed on plugin load)
+### v0.5.224 — HARD CRASH (Sansflaire's game killed on plugin load)
 
 **Symptom**: The moment `Config.RenderMode == RenderingMode.PyonPix` (the new default)
 and `Plugin.OnDraw()` fired for the first time after the v0.5.224 DLL loaded,
@@ -296,7 +296,7 @@ or `stop`) to each client the moment they connect, so late-joining clients immed
 For direct TCP ("LAN Only" mode), files are served as `http://HOST:PORT/file` with Range support.
 
 **What was tried and discarded before this:**
-- Direct TCP + UPnP: UPnP not found on Trist's router; Windows Firewall blocked inbound TCP.
+- Direct TCP + UPnP: UPnP not found on Sansflaire's router; Windows Firewall blocked inbound TCP.
   Users would need manual firewall rules — not acceptable for general use.
 - fly.io relay server: required credit card, no free tier without payment.
 - koyeb.com relay server: same, required credit card.

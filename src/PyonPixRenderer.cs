@@ -511,7 +511,7 @@ public sealed unsafe class PyonPixRenderer : IDisposable
                     // but that call races with Reloaded.Hooks' Disable during a
                     // hot-reload — if teardown happens mid-Original, the render
                     // thread jumps to freed trampoline memory and deadlocks the
-                    // game (killed Trist's session overnight in v0.5.235; see
+                    // game (killed Sansflaire's session overnight in v0.5.235; see
                     // BROKEN.md). Use ctx.OMSetRenderTargets instead: same net
                     // effect (rebind game's RTVs) but re-enters our own detour
                     // via the normal vtable path, which the `_inDetour` guard

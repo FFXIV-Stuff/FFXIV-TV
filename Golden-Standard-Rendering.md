@@ -170,7 +170,7 @@ the exact pipeline state they expect. Without this, HUD draws would use our shad
 
 ## Checkpoint: v0.5.164 state
 
-**Confirmed working by Trist (Sansflaire), 2026-04-18:**
+**Confirmed working by Sansflaire (Sansflaire), 2026-04-18:**
 - TV visible in world space at configured position ✓
 - Characters correctly occlude the TV (stand in front → TV hidden behind them) ✓
 - All game HUD elements in front of TV (chat, hotbar, map, nameplates, party icons) ✓

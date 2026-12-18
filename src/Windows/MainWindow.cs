@@ -224,6 +224,43 @@ public sealed partial class MainWindow
             if (_sync?.Mode == NetworkMode.Host && _sync.Server.IsRunning)
                 _sync.Server.BroadcastScreenConfig(screen);
         }
+
+        DrawScreenLocationReadout(screen);
+    }
+
+    // Read-only summary of where the screen really is, to compare against the host or a saved spot.
+    private void DrawScreenLocationReadout(ScreenDefinition screen)
+    {
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Text("Where the screen is right now");
+
+        string source = "your own placement";
+        if (_watch is { Role: WatchRole.Guest, HostScreen: { } hs } && _pin?.LocationNow == hs.Loc) source = "following the host";
+        else if (_config.Pin.Enabled) source = "pinned to " + (string.IsNullOrEmpty(_config.Pin.AnchorName) ? "furniture" : _config.Pin.AnchorName);
+        ImGui.TextDisabled("Source: " + source);
+
+        string place = _pin?.LocationLabelNow is { Length: > 0 } l ? l : "unknown place";
+        ImGui.TextWrapped("Place: " + place);
+
+        var c = screen.Center;
+        ImGui.Text($"Screen center  X {c.X:0.000}   Y {c.Y:0.000}   Z {c.Z:0.000}");
+        ImGui.Text($"Rotation  yaw {screen.YawDegrees:0.0}   pitch {screen.PitchDegrees:0.0}   roll {screen.RollDegrees:0.0}");
+        ImGui.Text($"Size  {screen.Width:0.000} x {screen.Height:0.000}");
+
+        var corners = screen.GetWorldCorners();
+        ImGui.TextDisabled($"Top-left  {corners.TL.X:0.00}, {corners.TL.Y:0.00}, {corners.TL.Z:0.00}");
+        ImGui.TextDisabled($"Bottom-right  {corners.BR.X:0.00}, {corners.BR.Y:0.00}, {corners.BR.Z:0.00}");
+
+        var player = _objectTable.LocalPlayer;
+        if (player != null)
+        {
+            var p = player.Position;
+            ImGui.Text($"You  X {p.X:0.000}   Y {p.Y:0.000}   Z {p.Z:0.000}   ({Vector3.Distance(p, c):0.0} from the screen)");
+        }
+
+        if (ImGui.SmallButton("Copy these coordinates##copyscreenloc"))
+            ImGui.SetClipboardText($"{place} | center {c.X:0.000}, {c.Y:0.000}, {c.Z:0.000} | yaw {screen.YawDegrees:0.0} pitch {screen.PitchDegrees:0.0} roll {screen.RollDegrees:0.0} | size {screen.Width:0.000}x{screen.Height:0.000}");
     }
 
     // ─── Content Source ───────────────────────────────────────────────────────
@@ -784,9 +821,8 @@ public sealed partial class MainWindow
             }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(
-                    "Starts a local server + a Cloudflare tunnel.\n" +
-                    "No port forwarding or firewall rules needed.\n" +
-                    "cloudflared.exe (~30 MB) is downloaded once on first use.");
+                    "Starts a local server + a localhost.run tunnel.\n" +
+                    "No port forwarding or firewall rules needed.");
 
             ImGui.SameLine();
             ImGui.TextDisabled("or");
@@ -842,7 +878,7 @@ public sealed partial class MainWindow
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(
                 "Paste the address the host shared with you.\n" +
-                "For tunnel mode: something like  random-words.trycloudflare.com\n" +
+                "For tunnel mode: something like  random-name.app.lhr.life\n" +
                 "For LAN mode: IP:port  e.g.  192.168.1.5:9834");
 
         ImGui.Spacing();

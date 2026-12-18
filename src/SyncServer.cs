@@ -20,7 +20,7 @@ namespace FFXIVTv;
 ///
 /// Two start modes:
 ///   Start(port)            — direct TCP, requires firewall/port-forward for internet clients.
-///   StartWithTunnel(dir, port) — direct TCP + cloudflared tunnel; no config needed for any client.
+///   StartWithTunnel(dir, port) — direct TCP + localhost.run tunnel; no config needed for any client.
 /// </summary>
 public sealed class SyncServer : IDisposable
 {
@@ -30,7 +30,7 @@ public sealed class SyncServer : IDisposable
     private readonly object          _lock    = new();
     private Timer?                   _heartbeat;
     private int                      _serverPort = 9834;
-    private CloudflaredHelper?       _cloudflared;
+    private SshTunnelHelper?         _tunnel;
 
     public bool   IsRunning   => _listener != null;
     public string LastError   { get; private set; } = string.Empty;
@@ -40,10 +40,10 @@ public sealed class SyncServer : IDisposable
     public string UPnPStatus { get; private set; } = string.Empty;
     public string PublicIp   { get; private set; } = string.Empty;
 
-    // cloudflared tunnel URL — non-null once the tunnel is ready.
-    public string? TunnelUrl    => _cloudflared?.TunnelUrl;
-    public string? TunnelStatus => _cloudflared?.Status;
-    public bool    TunnelMode   => _cloudflared != null;
+    // tunnel URL — non-null once the tunnel is ready.
+    public string? TunnelUrl    => _tunnel?.TunnelUrl;
+    public string? TunnelStatus => _tunnel?.Status;
+    public bool    TunnelMode   => _tunnel != null;
 
     // Latest screen config JSON — sent to each new client on connect.
     private string? _latestScreenJson;
@@ -77,10 +77,10 @@ public sealed class SyncServer : IDisposable
     }
 
     /// <summary>
-    /// Start in tunnel mode: local TCP server + cloudflared quick tunnel.
-    /// The tunnel creates an outbound HTTPS/WSS connection through Cloudflare's network,
+    /// Start in tunnel mode: local TCP server + localhost.run tunnel.
+    /// The tunnel creates an outbound HTTPS/WSS connection through the tunnel provider,
     /// giving clients a public URL to connect to — no firewall rules or port forwarding needed.
-    /// cloudflared.exe is downloaded once to the plugin directory on first use (~30 MB).
+    /// Uses the OpenSSH client that ships with Windows.
     /// </summary>
     public void StartWithTunnel(string pluginDir, int port)
     {
@@ -89,8 +89,9 @@ public sealed class SyncServer : IDisposable
         StartListener(port);
         if (!IsRunning) return;
 
-        _cloudflared = new CloudflaredHelper(pluginDir);
-        _ = Task.Run(async () => await _cloudflared.StartAsync(port));
+        var tunnel = new SshTunnelHelper();
+        _tunnel = tunnel;
+        _ = Task.Run(async () => await tunnel.StartAsync(port));
     }
 
     private void StartListener(int port)
@@ -115,9 +116,8 @@ public sealed class SyncServer : IDisposable
 
     public void Stop()
     {
-        _cloudflared?.Stop();
-        _cloudflared?.Dispose();
-        _cloudflared = null;
+        _tunnel?.Dispose();
+        _tunnel = null;
 
         _heartbeat?.Dispose();
         _heartbeat = null;
@@ -192,14 +192,14 @@ public sealed class SyncServer : IDisposable
 
     /// <summary>
     /// Returns the URL clients should use to stream the currently-served local file.
-    /// Prefers the cloudflared tunnel URL (works over internet), then UPnP public IP,
+    /// Prefers the tunnel URL (works over internet), then UPnP public IP,
     /// then LAN IP.
     /// </summary>
     public string BuildFileUrl()
     {
         if (TunnelUrl != null)
         {
-            // Tunnel URL is wss://xxx.trycloudflare.com — serve file over http.
+            // Tunnel URL is wss://xxx — serve file over http.
             string httpBase = TunnelUrl.Replace("wss://", "https://", StringComparison.OrdinalIgnoreCase);
             return $"{httpBase}/file";
         }

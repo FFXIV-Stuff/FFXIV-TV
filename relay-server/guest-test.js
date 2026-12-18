@@ -31,7 +31,9 @@ ws.on('message', (data) => {
     try { m = JSON.parse(data.toString()); } catch { console.log('non-JSON message'); return; }
     if (m.type === 'sync_state') {
         console.log(`sync_state [${m.reason}] playing=${m.isPlaying} time=${Number(m.currentTime).toFixed(1)}s ` +
-                    `members=${(m.members || []).length} url=${m.url || '(none)'}`);
+                    `url=${m.url || '(none)'}`);
+        if (m.screen) console.log(`  screen: place=${m.screen.loc} center=${m.screen.cx.toFixed(3)}, ${m.screen.cy.toFixed(3)}, ${m.screen.cz.toFixed(3)} yaw=${m.screen.yaw.toFixed(1)} size=${m.screen.w.toFixed(2)}x${m.screen.h.toFixed(2)}`);
+        else console.log('  screen: (the host has not sent one)');
     } else if (m.type !== 'pong') {
         console.log(m.type, JSON.stringify(m));
     }

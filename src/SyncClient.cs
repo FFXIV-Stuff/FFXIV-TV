@@ -54,12 +54,12 @@ public sealed class SyncClient : IDisposable
     private async Task ConnectLoop(string address, CancellationToken ct)
     {
         // Normalise to ws:// / wss:// URI.
-        // Addresses ending in .trycloudflare.com are cloudflared tunnel URLs — always WSS.
+        // Tunnel host names (localhost.run, ngrok) are always WSS.
         string uri;
         if (address.StartsWith("ws://",  StringComparison.OrdinalIgnoreCase) ||
             address.StartsWith("wss://", StringComparison.OrdinalIgnoreCase))
             uri = address;
-        else if (address.Contains(".trycloudflare.com", StringComparison.OrdinalIgnoreCase))
+        else if (address.Contains(".lhr.life", StringComparison.OrdinalIgnoreCase) || address.Contains(".localhost.run", StringComparison.OrdinalIgnoreCase) || address.Contains(".ngrok", StringComparison.OrdinalIgnoreCase))
             uri = $"wss://{address.TrimStart('/')}/";
         else
             uri = $"ws://{address}/";

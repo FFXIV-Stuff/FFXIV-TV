@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private string _watchInviteBuffer = string.Empty;
     private string? _watchVpnBuffer;
     private string? _watchNgrokBuffer;
+    private bool _watchNgrokShow;
     private string? _watchServerBuffer;
     private float   _watchSeekDrag   = -1f;
 
@@ -60,8 +61,18 @@ public sealed partial class MainWindow
             {
                 _watchNgrokBuffer ??= _config.NgrokAuthToken;
                 ImGui.SetNextItemWidth(260);
-                if (ImGui.InputText("ngrok token (optional)##ngroktoken", ref _watchNgrokBuffer, 120, ImGuiInputTextFlags.Password)) { _config.NgrokAuthToken = _watchNgrokBuffer.Trim(); _config.Save(); }
-                ImGui.TextDisabled("Free account at ngrok.com. With a token, ngrok is tried first; without one, Cloudflare then localhost.run.");
+                if (ImGui.InputText("ngrok token (optional)##ngroktoken", ref _watchNgrokBuffer, 200, _watchNgrokShow ? ImGuiInputTextFlags.None : ImGuiInputTextFlags.Password)) { _config.NgrokAuthToken = _watchNgrokBuffer.Trim(); _config.Save(); }
+                ImGui.SameLine();
+                ImGui.Checkbox("Show##ngrokshow", ref _watchNgrokShow);
+                if (_config.NgrokAuthToken.Length > 0)
+                {
+                    var words = _config.NgrokAuthToken.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    string tok = words.Length > 0 ? words[^1] : "";
+                    bool shaped = tok.Length is >= 30 and <= 90 && tok.Contains('_') && tok.All(ch => char.IsLetterOrDigit(ch) || ch == '_');
+                    if (shaped) ImGui.TextColored(new System.Numerics.Vector4(0.4f, 1f, 0.4f, 1f), $"Token looks right ({tok.Length} characters).");
+                    else ImGui.TextColored(new System.Numerics.Vector4(1f, 0.6f, 0.3f, 1f), $"This does not look like an ngrok authtoken ({tok.Length} characters). Copy it again from the Your Authtoken page.");
+                }
+                ImGui.TextDisabled("Free account at ngrok.com. With a token, ngrok is tried first; without one, localhost.run is used.");
             }
             if (mode == 2)
             {
@@ -76,7 +87,7 @@ public sealed partial class MainWindow
                 if (ImGui.InputInt("Port##hostport", ref hp, 0)) { _config.WatchHostPort = Math.Clamp(hp, 1024, 65535); _config.Save(); }
             }
             if (ImGui.Button("Host a room on this PC##watchhostlocal")) w.HostLocal();
-            ImGui.TextDisabled(mode == 0 ? "Outbound tunnel via Cloudflare: works anywhere, no port forwarding (first use downloads cloudflared, ~30 MB)."
+            ImGui.TextDisabled(mode == 0 ? "Outbound tunnel (ngrok with a token, otherwise localhost.run): works anywhere, no port forwarding."
                              : mode == 1 ? "Tries UPnP on your router; if that fails, forward the TCP port yourself. The code contains your public IP."
                                          : "Everyone must be on the same VPN network. The code contains your VPN address.");
 

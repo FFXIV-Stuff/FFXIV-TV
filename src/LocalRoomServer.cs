@@ -75,8 +75,7 @@ public sealed class LocalRoomServer : IDisposable
         return true;
     }
 
-    // ngrok first when a token is set, then Cloudflare. Its quick-tunnel names sometimes never appear in DNS, so when the address does not resolve
-    // within 30 s the tunnel switches to localhost.run over SSH.
+    // ngrok first when a token is set, then localhost.run over SSH.
     private async Task RunTunnelAsync(string pluginDir, int port, string ngrokToken, CancellationToken ct)
     {
         try
@@ -92,21 +91,10 @@ public sealed class LocalRoomServer : IDisposable
                     await Task.Delay(1000, ct);
                 }
                 if (ng.TunnelUrl != null || ct.IsCancellationRequested) return;
-                Plugin.Log.Warning($"[FFXIV-TV] ngrok did not open a tunnel ({ng.Status}) - trying Cloudflare");
+                Plugin.Log.Warning($"[FFXIV-TV] ngrok did not open a tunnel ({ng.Status}) - switching to localhost.run");
                 ng.Dispose();
             }
 
-            var cf = new CloudflaredHelper(pluginDir);
-            _tunnel = cf;
-            await cf.StartAsync(port, ct, watchdog: false);
-            for (int i = 0; i < 30 && !ct.IsCancellationRequested; i++)
-            {
-                if (cf.TunnelUrl is { } url && await NameResolvesAsync(url)) return;
-                await Task.Delay(1000, ct);
-            }
-            if (ct.IsCancellationRequested) return;
-            Plugin.Log.Warning("[FFXIV-TV] Cloudflare tunnel address does not resolve - switching to localhost.run");
-            cf.Dispose();
             var ssh = new SshTunnelHelper();
             _tunnel = ssh;
             await ssh.StartAsync(port, ct);
@@ -116,12 +104,6 @@ public sealed class LocalRoomServer : IDisposable
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] tunnel start failed: {ex.Message}"); }
-    }
-
-    private static async Task<bool> NameResolvesAsync(string wssUrl)
-    {
-        try { return (await Dns.GetHostAddressesAsync(new Uri(wssUrl.Replace("wss://", "https://")).Host)).Length > 0; }
-        catch { return false; }
     }
 
     public bool Start(int port, bool useUpnp = true)
@@ -205,13 +187,8 @@ public sealed class LocalRoomServer : IDisposable
         return sb.ToString();
     }
 
-    // Cloudflare addresses are shortened to their first part; other providers keep the full host name.
-    public static string FormatTunnelInvite(string tunnelUrl, string roomCode)
-    {
-        var host = new Uri(tunnelUrl.Replace("wss://", "https://")).Host;
-        const string suffix = ".trycloudflare.com";
-        return host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? host[..^suffix.Length] + "/" + roomCode : host + "/" + roomCode;
-    }
+    public static string FormatTunnelInvite(string tunnelUrl, string roomCode) =>
+        new Uri(tunnelUrl.Replace("wss://", "https://")).Host + "/" + roomCode;
 
     public static bool TryDecodeTunnelInvite(string invite, out string wssUrl, out string roomCode)
     {
@@ -219,8 +196,8 @@ public sealed class LocalRoomServer : IDisposable
         var parts = (invite ?? "").Trim().ToLowerInvariant().Split('/');
         if (parts.Length != 2 || parts[0].Length is < 3 or > 80 || parts[1].Length != 5) return false;
         if (!parts[0].All(ch => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
-        // A dot means a full host name (localhost.run); otherwise it is a trycloudflare.com name.
-        wssUrl = parts[0].Contains('.') ? $"wss://{parts[0]}" : $"wss://{parts[0]}.trycloudflare.com";
+        if (!parts[0].Contains('.')) return false;
+        wssUrl = $"wss://{parts[0]}";
         roomCode = parts[1].ToUpperInvariant();
         return true;
     }

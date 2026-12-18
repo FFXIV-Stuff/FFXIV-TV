@@ -233,9 +233,9 @@ public sealed class Configuration : IPluginConfiguration
     public string CookiesBrowser { get; set; } = string.Empty;
 
     // TCP port the embedded Watch-Together server listens on when you host from this PC.
-    // 0 = Cloudflare tunnel, 1 = direct (UPnP / public IP), 2 = VPN address (Radmin, ZeroTier...).
+    // 0 = internet tunnel (ngrok / localhost.run), 1 = direct (UPnP / public IP), 2 = VPN address (Radmin, ZeroTier...).
     public int WatchHostMode { get; set; } = 0;
-    // Optional ngrok auth token; when set, the tunnel tries ngrok before Cloudflare.
+    // Optional ngrok auth token; when set, the tunnel tries ngrok before localhost.run.
     public string NgrokAuthToken { get; set; } = string.Empty;
     // Virtual-network IPv4 used for the invite code in VPN mode.
     public string WatchVpnAddress { get; set; } = string.Empty;

@@ -60,17 +60,52 @@ public sealed class LocalRoomServer : IDisposable
 
     // When set (VPN mode) the invite code uses this address instead of the public/LAN IP.
     public string CustomIp { get; set; } = "";
-    private CloudflaredHelper? _tunnel;
+    private ITunnel? _tunnel;
     public string? TunnelUrl => _tunnel?.TunnelUrl;
     public string  TunnelStatus => _tunnel?.Status ?? "";
+    public string  TunnelProvider => _tunnel?.Name ?? "";
 
     public bool StartWithTunnel(string pluginDir, int port)
     {
         if (!Start(port, useUpnp: false)) return false;
         UPnPStatus = "";
-        _tunnel = new CloudflaredHelper(pluginDir);
-        _ = Task.Run(() => _tunnel.StartAsync(port));
+        var ct = _cts?.Token ?? CancellationToken.None;
+        _ = Task.Run(() => RunTunnelAsync(pluginDir, port, ct));
         return true;
+    }
+
+    // Cloudflare first. Its quick-tunnel names sometimes never appear in DNS, so when the address does not resolve
+    // within 30 s the tunnel switches to localhost.run over SSH.
+    private async Task RunTunnelAsync(string pluginDir, int port, CancellationToken ct)
+    {
+        try
+        {
+            var cf = new CloudflaredHelper(pluginDir);
+            _tunnel = cf;
+            await cf.StartAsync(port, ct, watchdog: false);
+            for (int i = 0; i < 30 && !ct.IsCancellationRequested; i++)
+            {
+                if (cf.TunnelUrl is { } url && await NameResolvesAsync(url)) return;
+                await Task.Delay(1000, ct);
+            }
+            if (ct.IsCancellationRequested) return;
+            Plugin.Log.Warning("[FFXIV-TV] Cloudflare tunnel address does not resolve - switching to localhost.run");
+            cf.Dispose();
+            var ssh = new SshTunnelHelper();
+            _tunnel = ssh;
+            await ssh.StartAsync(port, ct);
+            for (int i = 0; i < 40 && ssh.TunnelUrl == null && !ct.IsCancellationRequested; i++) await Task.Delay(1000, ct);
+            if (ssh.TunnelUrl == null && ssh.Status.StartsWith("Starting"))
+                ssh.SetFailed("no tunnel address received");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] tunnel start failed: {ex.Message}"); }
+    }
+
+    private static async Task<bool> NameResolvesAsync(string wssUrl)
+    {
+        try { return (await Dns.GetHostAddressesAsync(new Uri(wssUrl.Replace("wss://", "https://")).Host)).Length > 0; }
+        catch { return false; }
     }
 
     public bool Start(int port, bool useUpnp = true)
@@ -154,11 +189,12 @@ public sealed class LocalRoomServer : IDisposable
         return sb.ToString();
     }
 
+    // Cloudflare addresses are shortened to their first part; other providers keep the full host name.
     public static string FormatTunnelInvite(string tunnelUrl, string roomCode)
     {
         var host = new Uri(tunnelUrl.Replace("wss://", "https://")).Host;
         const string suffix = ".trycloudflare.com";
-        return host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? host[..^suffix.Length] + "/" + roomCode : "";
+        return host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? host[..^suffix.Length] + "/" + roomCode : host + "/" + roomCode;
     }
 
     public static bool TryDecodeTunnelInvite(string invite, out string wssUrl, out string roomCode)
@@ -166,8 +202,9 @@ public sealed class LocalRoomServer : IDisposable
         wssUrl = ""; roomCode = "";
         var parts = (invite ?? "").Trim().ToLowerInvariant().Split('/');
         if (parts.Length != 2 || parts[0].Length is < 3 or > 80 || parts[1].Length != 5) return false;
-        if (!parts[0].All(ch => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-')) return false;
-        wssUrl = $"wss://{parts[0]}.trycloudflare.com";
+        if (!parts[0].All(ch => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
+        // A dot means a full host name (localhost.run); otherwise it is a trycloudflare.com name.
+        wssUrl = parts[0].Contains('.') ? $"wss://{parts[0]}" : $"wss://{parts[0]}.trycloudflare.com";
         roomCode = parts[1].ToUpperInvariant();
         return true;
     }

@@ -17,7 +17,14 @@ namespace FFXIVTv;
 /// The binary is downloaded once to the plugin directory (~30 MB) and reused.
 /// Quick tunnels are free, require no Cloudflare account, and work immediately.
 /// </summary>
-public sealed class CloudflaredHelper : IDisposable
+public interface ITunnel : IDisposable
+{
+    string  Name { get; }
+    string  Status { get; }
+    string? TunnelUrl { get; }
+}
+
+public sealed class CloudflaredHelper : ITunnel, IDisposable
 {
     private const string DownloadUrl =
         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
@@ -26,6 +33,7 @@ public sealed class CloudflaredHelper : IDisposable
     private readonly string _pluginDir;
     private Process?        _process;
 
+    public string  Name      => "Cloudflare";
     public string  Status    { get; private set; } = string.Empty;
     public string? TunnelUrl { get; private set; }  // wss://xxx.trycloudflare.com
     public bool    IsReady   => TunnelUrl != null;
@@ -43,7 +51,7 @@ public sealed class CloudflaredHelper : IDisposable
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-    public async Task StartAsync(int port, CancellationToken ct = default)
+    public async Task StartAsync(int port, CancellationToken ct = default, bool watchdog = true)
     {
         TunnelUrl = null;
 
@@ -69,6 +77,7 @@ public sealed class CloudflaredHelper : IDisposable
 
         Status = "Starting tunnel...";
         StartProcess(port, null);
+        if (!watchdog) return;
 
         // Watchdog: if no URL shows up, retry once over HTTP/2 (QUIC/UDP is blocked on some networks), then report why.
         _ = Task.Run(async () =>

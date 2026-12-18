@@ -251,6 +251,9 @@ public sealed class Configuration : IPluginConfiguration
     // Pause the housing estate orchestrion while a video plays, and resume it afterwards.
     public bool MuteEstateMusicDuringVideo { get; set; } = true;
 
+    // Do not draw the screen in housing areas that have no saved preset (unless in a Watch Together room).
+    public bool HideScreenWithoutPreset { get; set; } = true;
+
     // Saves are batched: dragging a slider calls Save() every frame, and writing the JSON file that often
     // stalls the UI thread. The framework tick writes the file once the changes have settled.
     private long _dirtySince;

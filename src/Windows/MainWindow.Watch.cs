@@ -396,6 +396,14 @@ public sealed partial class MainWindow
             changed = true;
         }
 
+        bool hideNoPreset = _config.HideScreenWithoutPreset;
+        if (ImGui.Checkbox("Hide the screen in housing areas with no saved preset##hidenopreset", ref hideNoPreset))
+        {
+            _config.HideScreenWithoutPreset = hideNoPreset;
+            changed = true;
+        }
+        ImGui.TextDisabled("Always shown while hosting or joined to a Watch Together room. Turn this off to place a new screen.");
+
         if (changed) _config.Save();
     }
 }

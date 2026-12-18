@@ -176,6 +176,18 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private readonly EstateMusicMute _estateMusic = new();
+
+    private unsafe bool HiddenForNoPreset()
+    {
+        if (!Config.HideScreenWithoutPreset) return false;
+        // Someone hosting or joined to a room needs the screen even without a preset of their own.
+        if (_watch.Role != WatchRole.None || _sync.Mode == NetworkMode.Client) return false;
+        var housing = FFXIVClientStructs.FFXIV.Client.Game.HousingManager.Instance();
+        if (housing == null || housing->CurrentTerritory == null) return false;
+        ushort zone = (ushort)ClientState.TerritoryType;
+        foreach (var p in Config.Presets) if (p.TerritoryId == zone) return false;
+        return true;
+    }
     private ushort _videoZone;
 
     // Leaving the instance (zone change) that was playing a video stops it, so it never keeps playing elsewhere.
@@ -401,7 +413,7 @@ public sealed class Plugin : IDalamudPlugin
             _mainWindow.Draw();
 
         var screen = Config.Screen;
-        if (!screen.Visible) return;
+        if (!screen.Visible || HiddenForNoPreset()) return;
 
         // ── Renderer-mode change detection ──────────────────────────────────
         // When the user picks a different mode in the Debug tab, the previously

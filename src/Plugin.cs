@@ -99,6 +99,7 @@ public sealed class Plugin : IDalamudPlugin
         _sync           = new SyncCoordinator(_videoPlayer);
         _watch          = new SyncManager(_sync, Config);
         _pin            = new FurniturePinService(Config, ObjectTable, TargetManager, ClientState, DataManager);
+        _watch.LocationProvider = () => _pin.LocationNow;
         _mainWindow     = new MainWindow(Config, ObjectTable);
         _mainWindow.SetWatch(_watch, _pin);
         _mainWindow.SetSync(_sync);
@@ -171,11 +172,39 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework _)
     {
-        try { _pin.Update(); _watch.Update(); StopVideoWhenZoneChanges(); _estateMusic.Update(_sync.IsPlaying || _sync.IsPaused, Config.MuteEstateMusicDuringVideo); Config.FlushIfDue(); }
+        try { _pin.Update(); _watch.Update(); ApplyHostScreen(); StopVideoWhenZoneChanges(); _estateMusic.Update(_sync.IsPlaying || _sync.IsPaused, Config.MuteEstateMusicDuringVideo); Config.FlushIfDue(); }
         catch (Exception ex) { Log.Error(ex, "[FFXIV-TV] framework update failed"); }
     }
 
     private readonly EstateMusicMute _estateMusic = new();
+
+    private SharedScreen? _ownScreen;
+
+    // A guest standing in the same place as the host sees the screen where the host put it. The guest's own
+    // placement is kept aside and put back when they leave the room or the place.
+    private void ApplyHostScreen()
+    {
+        var hs = _watch.Role == WatchRole.Guest ? _watch.HostScreen : null;
+        var s = Config.Screen;
+        if (hs != null && _pin.LocationNow == hs.Loc)
+        {
+            _ownScreen ??= new SharedScreen("", s.Center.X, s.Center.Y, s.Center.Z, s.YawDegrees, s.PitchDegrees, s.RollDegrees, s.Width, s.Height, s.Visible);
+            s.Center = new System.Numerics.Vector3(hs.Cx, hs.Cy, hs.Cz);
+            s.YawDegrees = hs.Yaw; s.PitchDegrees = hs.Pitch; s.RollDegrees = hs.Roll;
+            s.Width = hs.W; s.Height = hs.H; s.Visible = hs.Visible;
+        }
+        else RestoreOwnScreen();
+    }
+
+    private void RestoreOwnScreen()
+    {
+        if (_ownScreen is not { } o) return;
+        var s = Config.Screen;
+        s.Center = new System.Numerics.Vector3(o.Cx, o.Cy, o.Cz);
+        s.YawDegrees = o.Yaw; s.PitchDegrees = o.Pitch; s.RollDegrees = o.Roll;
+        s.Width = o.W; s.Height = o.H; s.Visible = o.Visible;
+        _ownScreen = null;
+    }
 
     private bool HiddenForNoPreset()
     {
@@ -214,6 +243,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= OnOpenMainUi;
         CommandManager.RemoveHandler(CmdMain);
         _statusApi.Dispose();
+        RestoreOwnScreen();
         _sync.Dispose();
         _videoPlayer.Dispose();
         _browserPlayer.Dispose();

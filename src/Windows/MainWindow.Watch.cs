@@ -185,7 +185,7 @@ public sealed partial class MainWindow
         }
         else
         {
-            ImGui.TextDisabled("The host controls playback. Your player follows the room (drift > 1s is corrected).");
+            ImGui.TextDisabled("The host controls playback. Your player follows the room (drift > 3s is corrected).");
         }
 
         ImGui.Separator();

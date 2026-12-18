@@ -38,6 +38,7 @@ public sealed class LocalRoomServer : IDisposable
         public string Url = ""; public bool IsPlaying; public double CurrentTime; public long UpdatedAt;
         public readonly List<string> Queue = new();
         public bool AllowGuestQueue = true;
+        public JObject? Screen;
     }
 
     private TcpListener? _listener;
@@ -382,6 +383,7 @@ public sealed class LocalRoomServer : IDisposable
         updatedAt = r.UpdatedAt, serverNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         queue = r.Queue, allowGuestQueue = r.AllowGuestQueue, hostId = r.HostId, members = r.Members.Count,
         role = to.Id == r.HostId ? "host" : "guest",
+        screen = r.Screen,
     });
 
     private static List<(Client, string)> Broadcast(Room r, string reason) =>
@@ -515,6 +517,19 @@ public sealed class LocalRoomServer : IDisposable
                 if (!isHost) return Fail("Only the host can change options");
                 if (m["allowGuestQueue"]?.Type == JTokenType.Boolean) room.AllowGuestQueue = m.Value<bool>("allowGuestQueue");
                 return Broadcast(room, "options");
+            }
+            case "set_screen":
+            {
+                if (!isHost) return Fail("Only the host can move the screen");
+                if (m["screen"] is not JObject s || s.Value<string>("loc") is not { Length: <= 120 } loc) return Fail("Invalid screen");
+                static double N(JToken? v) => v != null && double.TryParse(v.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : 0;
+                room.Screen = new JObject
+                {
+                    ["loc"] = loc, ["cx"] = N(s["cx"]), ["cy"] = N(s["cy"]), ["cz"] = N(s["cz"]),
+                    ["yaw"] = N(s["yaw"]), ["pitch"] = N(s["pitch"]), ["roll"] = N(s["roll"]),
+                    ["w"] = N(s["w"]), ["h"] = N(s["h"]), ["visible"] = s["visible"]?.Type != JTokenType.Boolean || s.Value<bool>("visible"),
+                };
+                return Broadcast(room, "screen");
             }
             default:
                 return Fail($"Unknown message type: {type}");

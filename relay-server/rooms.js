@@ -64,6 +64,7 @@ function snapshot(room, reason, forClient) {
         hostId: room.hostId,
         members: room.members.size,
         role: forClient ? (forClient.id === room.hostId ? 'host' : 'guest') : undefined,
+        screen: room.screen || null,
     };
 }
 
@@ -215,6 +216,20 @@ function dispatch(c, msg) {
             if (!isHost) return fail('Only the host can change options');
             if (typeof msg.allowGuestQueue === 'boolean') room.allowGuestQueue = msg.allowGuestQueue;
             return broadcast(room, 'options');
+        }
+
+        case 'set_screen': {
+            if (!isHost) return fail('Only the host can move the screen');
+            const s = msg.screen;
+            if (!s || typeof s !== 'object' || typeof s.loc !== 'string' || s.loc.length > 120) return fail('Invalid screen');
+            const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+            room.screen = {
+                loc: s.loc,
+                cx: num(s.cx), cy: num(s.cy), cz: num(s.cz),
+                yaw: num(s.yaw), pitch: num(s.pitch), roll: num(s.roll),
+                w: num(s.w), h: num(s.h), visible: s.visible !== false,
+            };
+            return broadcast(room, 'screen');
         }
 
         default:

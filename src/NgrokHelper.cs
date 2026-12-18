@@ -29,7 +29,13 @@ public sealed class NgrokHelper : ITunnel
     private static readonly Regex UrlRegex = new(@"url=https://([a-z0-9.-]+\.ngrok[a-z0-9.-]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ErrRegex = new(@"err=""?([^""]+)", RegexOptions.Compiled);
 
-    public NgrokHelper(string pluginDir, string token) { _pluginDir = pluginDir; _token = token.Trim(); }
+    // People often paste the whole "ngrok config add-authtoken XXXX" line, so only the last word is kept.
+    public NgrokHelper(string pluginDir, string token)
+    {
+        _pluginDir = pluginDir;
+        var words = token.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        _token = words.Length > 0 ? words[^1].Trim('"', '\'') : "";
+    }
 
     private string Recent() { lock (_recent) return string.Join(" | ", _recent); }
 
@@ -57,6 +63,7 @@ public sealed class NgrokHelper : ITunnel
         }
 
         Status = "Starting ngrok tunnel...";
+        Plugin.Log.Info($"[FFXIV-TV] ngrok token length: {_token.Length}");
         try
         {
             var psi = new ProcessStartInfo

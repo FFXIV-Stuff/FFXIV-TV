@@ -70,8 +70,8 @@ public sealed class SshTunnelHelper : ITunnel, IDisposable
 
     private void ParseLine(string? line)
     {
-        if (line == null || TunnelUrl != null) return;
-        if (line.Trim().Length > 0 && !line.Contains('\u001b'))
+        if (line == null) return;
+        if (TunnelUrl == null && line.Trim().Length > 0 && !line.Contains('\u001b'))
         {
             lock (_recent) { _recent.Enqueue(line.Length > 140 ? line[..140] : line); while (_recent.Count > 4) _recent.Dequeue(); }
             Plugin.Log.Debug($"[FFXIV-TV] localhost.run: {line}");
@@ -80,6 +80,8 @@ public sealed class SshTunnelHelper : ITunnel, IDisposable
         {
             string host = m.Groups[1].Value.ToLowerInvariant();
             if (host is "admin.localhost.run" or "localhost.run" or "docs.localhost.run") continue;
+            // The free service rotates the name now and then; keep the newest one so the invite shown stays current.
+            if (TunnelUrl != null && TunnelUrl == "wss://" + host) return;
             TunnelUrl = "wss://" + host;
             Status = "Ready";
             Plugin.Log.Info($"[FFXIV-TV] Tunnel ready (localhost.run): {TunnelUrl}");

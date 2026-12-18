@@ -13,15 +13,18 @@ namespace FFXIVTv;
 
 public enum WatchRole { None, Host, Guest }
 
+// The host's screen placement, shared so every guest in the same place sees it where the host put it.
+public sealed record SharedScreen(string Loc, float Cx, float Cy, float Cz, float Yaw, float Pitch, float Roll, float W, float H, bool Visible);
+
 // Watch Together client for the room protocol of relay-server/rooms.js.
 // Socket I/O runs on background tasks; incoming messages are queued and applied in Update
 // (framework thread) so the player and config are never touched from network threads.
 public sealed class SyncManager : IDisposable
 {
-    public const double DriftThresholdSeconds = 1.0;
+    public const double DriftThresholdSeconds = 3.0;
     public const double HeartbeatSeconds      = 4.0;
     private const double HostSeekDetectSeconds = 2.0;
-    private const double CorrectionCooldownSeconds = 1.5;
+    private const double CorrectionCooldownSeconds = 10.0;
 
     private readonly SyncCoordinator _sync;
     private readonly Configuration   _config;
@@ -75,6 +78,14 @@ public sealed class SyncManager : IDisposable
     private string     _loadedUrl = "";
     private long       _loadedTicks;
     private long       _lastCorrectionTicks;
+    private SharedScreen? _lastSentScreen;
+    private long       _lastScreenSendTicks;
+    private bool       _screenSyncUnsupported;
+    public Func<string?>? LocationProvider { get; set; }
+    public SharedScreen?  HostScreen { get; private set; }
+    private double     _prevActual;
+    private long       _prevActualTicks;
+    private bool       _buffering;
 
     private bool   _hostLastPlaying;
     private double _hostLastTime;
@@ -237,6 +248,8 @@ public sealed class SyncManager : IDisposable
                 break;
             case "error":
                 LastError = m.Value<string>("message") ?? "Error";
+                // A relay server that predates screen sharing rejects set_screen; that is not worth showing.
+                if (LastError.Contains("set_screen")) { _screenSyncUnsupported = true; LastError = ""; break; }
                 // A failed rejoin (room gone) must not loop forever.
                 if (LastError == "Room not found") _lastRoomCode = string.Empty;
                 break;
@@ -256,7 +269,9 @@ public sealed class SyncManager : IDisposable
         if (m["queue"] is JArray arr) foreach (var t in arr) q.Add(t.ToString());
         Queue = q;
 
+        HostScreen = ParseScreen(m["screen"] as JObject);
         bool becameHost = newRole == WatchRole.Host && Role != WatchRole.Host;
+        if (becameHost) _lastSentScreen = null;
         Role = newRole;
         _sync.WatchGuestMode = Role == WatchRole.Guest;
 
@@ -320,6 +335,19 @@ public sealed class SyncManager : IDisposable
         if (len <= 0) return;
         double expected = ExpectedNow(s);
         double actual   = LocalSeconds();
+
+        // A player that has stopped advancing is buffering. Seeking it again only restarts the buffering,
+        // which is what made guests jump around, so wait until the position moves again.
+        long nowTicks = Stopwatch.GetTimestamp();
+        double sinceSample = (nowTicks - _prevActualTicks) / (double)Stopwatch.Frequency;
+        if (sinceSample >= 1.0)
+        {
+            _buffering = s.IsPlaying && Math.Abs(actual - _prevActual) < 0.2;
+            _prevActual = actual;
+            _prevActualTicks = nowTicks;
+        }
+        if (_buffering) return;
+
         double cooldown = (Stopwatch.GetTimestamp() - _lastCorrectionTicks) / (double)Stopwatch.Frequency;
         if (Math.Abs(actual - expected) > DriftThresholdSeconds && cooldown > CorrectionCooldownSeconds)
         {
@@ -335,8 +363,38 @@ public sealed class SyncManager : IDisposable
     }
 
 
+    private static SharedScreen? ParseScreen(JObject? s)
+    {
+        if (s == null || s.Value<string>("loc") is not { Length: > 0 } loc) return null;
+        float F(string k) => s.Value<float?>(k) ?? 0f;
+        return new SharedScreen(loc, F("cx"), F("cy"), F("cz"), F("yaw"), F("pitch"), F("roll"), F("w"), F("h"), s.Value<bool?>("visible") ?? true);
+    }
+
+    private static bool SameScreen(SharedScreen a, SharedScreen b) =>
+        a.Loc == b.Loc && a.Visible == b.Visible
+        && MathF.Abs(a.Cx - b.Cx) < 0.005f && MathF.Abs(a.Cy - b.Cy) < 0.005f && MathF.Abs(a.Cz - b.Cz) < 0.005f
+        && MathF.Abs(a.Yaw - b.Yaw) < 0.05f && MathF.Abs(a.Pitch - b.Pitch) < 0.05f && MathF.Abs(a.Roll - b.Roll) < 0.05f
+        && MathF.Abs(a.W - b.W) < 0.005f && MathF.Abs(a.H - b.H) < 0.005f;
+
+    // The host pushes its screen placement whenever it changes (at most 4 times a second).
+    private void SendScreenIfChanged()
+    {
+        if (_screenSyncUnsupported || LocationProvider?.Invoke() is not { Length: > 0 } loc) return;
+        long now = Stopwatch.GetTimestamp();
+        if ((now - _lastScreenSendTicks) / (double)Stopwatch.Frequency < 0.25) return;
+
+        var sc = _config.Screen;
+        var cur = new SharedScreen(loc, sc.Center.X, sc.Center.Y, sc.Center.Z, sc.YawDegrees, sc.PitchDegrees, sc.RollDegrees, sc.Width, sc.Height, sc.Visible);
+        if (_lastSentScreen != null && SameScreen(_lastSentScreen, cur)) return;
+
+        Send(new { type = "set_screen", screen = new { loc = cur.Loc, cx = cur.Cx, cy = cur.Cy, cz = cur.Cz, yaw = cur.Yaw, pitch = cur.Pitch, roll = cur.Roll, w = cur.W, h = cur.H, visible = cur.Visible } });
+        _lastSentScreen = cur;
+        _lastScreenSendTicks = now;
+    }
+
     private void HostTick()
     {
+        SendScreenIfChanged();
         Reconcile(allowDriftSeek: false);
 
         long now = Stopwatch.GetTimestamp();
@@ -401,7 +459,7 @@ public sealed class SyncManager : IDisposable
     private void ClearRoom()
     {
         Role = WatchRole.None; RoomCode = ""; Members = 0; AllowGuestQueue = false;
-        Queue = Array.Empty<string>(); _state = null;
+        Queue = Array.Empty<string>(); _state = null; HostScreen = null; _lastSentScreen = null;
     }
 
 

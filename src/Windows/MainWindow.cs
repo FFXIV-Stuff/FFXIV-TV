@@ -412,6 +412,13 @@ public sealed partial class MainWindow
 
         if (!isClient) DrawScrubBar();
         DrawQualitySetting();
+        bool muteEstate = _config.MuteEstateMusicDuringVideo;
+        if (ImGui.Checkbox("Pause music while a video plays, then resume it (needs the Orchestrion plugin)", ref muteEstate))
+        {
+            _config.MuteEstateMusicDuringVideo = muteEstate;
+            _config.Save();
+        }
+        if (EstateMusicMute.PluginStatus.Length > 0) ImGui.TextDisabled(EstateMusicMute.PluginStatus);
         DrawCookieSettings();
     }
 
@@ -691,50 +698,6 @@ public sealed partial class MainWindow
                 break;
         }
 
-        ImGui.Separator();
-        ImGui.Spacing();
-        if (ImGui.Button("Copy Diagnostics Log"))
-            CopyDiagnosticsLog();
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Reads dalamud.log and copies all FFXIV-TV lines to clipboard.\nShare with the developer to diagnose issues.");
-    }
-
-    private static void CopyDiagnosticsLog()
-    {
-        try
-        {
-            var logPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "XIVLauncher", "dalamud.log");
-
-            string allText;
-            using (var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var reader = new StreamReader(stream))
-                allText = reader.ReadToEnd();
-
-            var allLines = allText
-                .Split('\n')
-                .Where(l => l.Contains("FFXIV-TV"))
-                .ToArray();
-
-            // Find the last SESSION START marker — only show the current session.
-            int sessionIdx = -1;
-            for (int i = allLines.Length - 1; i >= 0; i--)
-            {
-                if (allLines[i].Contains("=== SESSION START ==="))
-                { sessionIdx = i; break; }
-            }
-            var sessionLines = sessionIdx >= 0 ? allLines.Skip(sessionIdx).ToArray() : allLines;
-            var lines = sessionLines.TakeLast(2000).ToArray();
-
-            ImGui.SetClipboardText(lines.Length > 0
-                ? string.Join("\n", lines)
-                : "(No FFXIV-TV log entries found in dalamud.log)");
-        }
-        catch (Exception ex)
-        {
-            ImGui.SetClipboardText($"Error reading dalamud.log: {ex.Message}");
-        }
     }
 
     private void DrawHostControls()

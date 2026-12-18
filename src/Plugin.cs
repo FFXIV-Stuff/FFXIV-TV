@@ -171,10 +171,11 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework _)
     {
-        try { _pin.Update(); _watch.Update(); StopVideoWhenZoneChanges(); }
+        try { _pin.Update(); _watch.Update(); StopVideoWhenZoneChanges(); _estateMusic.Update(_sync.IsPlaying || _sync.IsPaused, Config.MuteEstateMusicDuringVideo); Config.FlushIfDue(); }
         catch (Exception ex) { Log.Error(ex, "[FFXIV-TV] framework update failed"); }
     }
 
+    private readonly EstateMusicMute _estateMusic = new();
     private ushort _videoZone;
 
     // Leaving the instance (zone change) that was playing a video stops it, so it never keeps playing elsewhere.
@@ -197,6 +198,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Framework.Update                     -= OnFrameworkUpdate;
+        Config.FlushIfDue(force: true);
         _watch.Dispose();
         _pin.Dispose();
         PluginInterface.UiBuilder.Draw       -= OnDraw;

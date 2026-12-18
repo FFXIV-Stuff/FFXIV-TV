@@ -248,5 +248,23 @@ public sealed class Configuration : IPluginConfiguration
     public List<ScreenPreset> Presets { get; set; } = new List<ScreenPreset>();
     public bool AutoLoadPreset { get; set; } = true;
 
-    public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
+    // Pause the housing estate orchestrion while a video plays, and resume it afterwards.
+    public bool MuteEstateMusicDuringVideo { get; set; } = true;
+
+    // Saves are batched: dragging a slider calls Save() every frame, and writing the JSON file that often
+    // stalls the UI thread. The framework tick writes the file once the changes have settled.
+    private long _dirtySince;
+
+    public void Save()
+    {
+        if (_dirtySince == 0) _dirtySince = System.Environment.TickCount64;
+    }
+
+    public void FlushIfDue(bool force = false)
+    {
+        if (_dirtySince == 0) return;
+        if (!force && System.Environment.TickCount64 - _dirtySince < 400) return;
+        _dirtySince = 0;
+        Plugin.PluginInterface.SavePluginConfig(this);
+    }
 }

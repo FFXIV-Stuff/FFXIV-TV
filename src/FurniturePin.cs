@@ -94,7 +94,7 @@ public sealed unsafe class FurniturePinService : IDisposable
             if (!Readable(obj + 0x50, 12)) return null;
             var pos = *(Vector3*)(obj + 0x50);
             if (!float.IsFinite(pos.X + pos.Y + pos.Z) || pos == Vector3.Zero) return null;
-            if (furn == null) { furn = new List<NearbyObject>(); foreach (var n0 in GetNearby(300f, 700)) if (n0.Anchor.Kind == FurnitureKind) furn.Add(n0); }
+            furn ??= GetNearby(300f, 700, includeObjects: false);
             AnchorPose? best = null; float bd = 0.6f;
             foreach (var n in furn)
             {
@@ -293,11 +293,12 @@ public sealed unsafe class FurniturePinService : IDisposable
             o.Position, o.Rotation);
 
 
-    public List<NearbyObject> GetNearby(float maxDistance = 40f, int max = 80)
+    public List<NearbyObject> GetNearby(float maxDistance = 40f, int max = 80, bool includeObjects = true)
     {
         var list = new List<NearbyObject>();
         var player = _objects.LocalPlayer;
         if (player == null) return list;
+        var pp = player.Position;
 
         var fm = FurnitureManager();
         if (fm != null)
@@ -307,19 +308,24 @@ public sealed unsafe class FurniturePinService : IDisposable
             {
                 ref var f = ref mem[i];
                 if (f.Id == 0) continue;
-                float d = Vector3.Distance(f.Position, player.Position);
+                float d = Vector3.Distance(f.Position, pp);
                 if (d > maxDistance) continue;
                 list.Add(new NearbyObject(new AnchorPose(f.Id, FurnitureKind, FurnitureName(f.Id), f.Position, f.Rotation), d));
             }
         }
 
-        foreach (var o in _objects)
+        if (includeObjects)
         {
-            if (o == null || o.ObjectKind != ObjectKind.EventObj) continue;
-            float d = Vector3.Distance(o.Position, player.Position);
-            if (d <= maxDistance) list.Add(new NearbyObject(FromObject(o), d));
+            foreach (var o in _objects)
+            {
+                if (o == null || o.ObjectKind != ObjectKind.EventObj) continue;
+                float d = Vector3.Distance(o.Position, pp);
+                if (d <= maxDistance) list.Add(new NearbyObject(FromObject(o), d));
+            }
         }
-        return list.OrderBy(n => n.Distance).Take(max).ToList();
+        list.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+        if (list.Count > max) list.RemoveRange(max, list.Count - max);
+        return list;
     }
 
     public IGameObject? CurrentTarget => _targets.Target;

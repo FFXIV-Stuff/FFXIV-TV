@@ -26,6 +26,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IDataManager            DataManager     { get; private set; } = null!;
 
     private const string CmdMain = "/fftv";
+    private const string CmdShort = "/tv";
 
     // ─── Plugin state ────────────────────────────────────────────────────────
     internal Configuration Config { get; }
@@ -143,6 +144,11 @@ public sealed class Plugin : IDalamudPlugin
             Log.Info($"[FFXIV-TV] OnScreenConfig: center=({cx:F2},{cy:F2},{cz:F2}) yaw={yaw:F1} w={w:F1} h={h:F1} → Visible=true");
         };
 
+        CommandManager.AddHandler(CmdShort, new CommandInfo(OnCommand)
+        {
+            HelpMessage = "Shortcut for /fftv: opens the FFXIV-TV window.",
+            ShowInHelp  = true,
+        });
         CommandManager.AddHandler(CmdMain, new CommandInfo(OnCommand)
         {
             HelpMessage = "Opens the FFXIV-TV settings window.\n" +
@@ -242,6 +248,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw       -= OnDraw;
         PluginInterface.UiBuilder.OpenMainUi -= OnOpenMainUi;
         CommandManager.RemoveHandler(CmdMain);
+        CommandManager.RemoveHandler(CmdShort);
         _statusApi.Dispose();
         RestoreOwnScreen();
         _sync.Dispose();

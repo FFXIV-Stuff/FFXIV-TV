@@ -34,6 +34,9 @@ public sealed class CloudflaredHelper : IDisposable
     /// <summary>Fired (on background thread) when the tunnel URL becomes available.</summary>
     public event Action<string>? OnReady;
 
+    private readonly System.Collections.Generic.Queue<string> _recent = new();
+    private string LastOutput { get { lock (_recent) return string.Join(" | ", _recent); } }
+
     public string ExePath => Path.Combine(_pluginDir, ExeName);
 
     public CloudflaredHelper(string pluginDir) => _pluginDir = pluginDir;
@@ -65,7 +68,40 @@ public sealed class CloudflaredHelper : IDisposable
         }
 
         Status = "Starting tunnel...";
+        StartProcess(port, null);
 
+        // Watchdog: if no URL shows up, retry once over HTTP/2 (QUIC/UDP is blocked on some networks), then report why.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (int i = 0; i < 25 && TunnelUrl == null; i++) await Task.Delay(1000, ct);
+                if (TunnelUrl != null) return;
+                Plugin.Log.Warning($"[FFXIV-TV] cloudflared gave no URL after 25 s ({LastOutput}) - retrying over HTTP/2");
+                Status = "Retrying tunnel over HTTP/2...";
+                KillProcess();
+                StartProcess(port, "http2");
+                for (int i = 0; i < 35 && TunnelUrl == null; i++) await Task.Delay(1000, ct);
+                if (TunnelUrl == null)
+                {
+                    Status = "Tunnel did not open: " + (LastOutput.Length > 0 ? LastOutput : "no output from cloudflared (blocked by antivirus or firewall?)");
+                    Plugin.Log.Error("[FFXIV-TV] " + Status);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] tunnel watchdog: {ex.Message}"); }
+        }, ct);
+    }
+
+    private void KillProcess()
+    {
+        try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
+        try { _process?.Dispose(); } catch { }
+        _process = null;
+    }
+
+    private void StartProcess(int port, string? protocol)
+    {
         try
         {
             _process = new Process
@@ -73,7 +109,7 @@ public sealed class CloudflaredHelper : IDisposable
                 StartInfo = new ProcessStartInfo
                 {
                     FileName               = ExePath,
-                    Arguments              = $"tunnel --url http://localhost:{port} --no-autoupdate",
+                    Arguments              = $"tunnel --url http://127.0.0.1:{port} --no-autoupdate" + (protocol != null ? $" --protocol {protocol}" : ""),
                     UseShellExecute        = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError  = true,
@@ -129,7 +165,13 @@ public sealed class CloudflaredHelper : IDisposable
 
     private void ParseLine(string? line)
     {
-        if (line == null || TunnelUrl != null) return;
+        if (line == null) return;
+        if (TunnelUrl == null && line.Trim().Length > 0)
+        {
+            lock (_recent) { _recent.Enqueue(line.Length > 160 ? line[..160] : line); while (_recent.Count > 4) _recent.Dequeue(); }
+            Plugin.Log.Debug($"[FFXIV-TV] cloudflared: {line}");
+        }
+        if (TunnelUrl != null) return;
 
         var match = UrlRegex.Match(line);
         if (!match.Success) return;

@@ -676,9 +676,14 @@ public sealed unsafe class FurniturePinService : IDisposable
         var row = _data.GetExcelSheet<Lumina.Excel.Sheets.World>()?.GetRowOrDefault(world);
         if (row is { } w) { dc = w.DataCenter.RowId; worldName = w.Name.ToString(); }
 
-        label = apartment ? $"{worldName}, ward {ward + 1}, apartment {room}"
-              : room > 0 ? $"{worldName}, ward {ward + 1}, plot {plot + 1}, room {room}"
-              : $"{worldName}, ward {ward + 1}, plot {plot + 1}";
+        string districtName = district == 0 ? "unknown district" : "district " + district;
+        var terr = district == 0 ? null : _data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()?.GetRowOrDefault(district);
+        if (terr is { } tr && tr.PlaceName.ValueNullable is { } pn) districtName = pn.Name.ToString();
+
+        string where = $"{worldName}, {districtName}, ward {ward + 1}";
+        label = apartment ? $"{where}, apartment {room}"
+              : room > 0 ? $"{where}, plot {plot + 1}, room {room}"
+              : $"{where}, plot {plot + 1}";
         return $"{dc}:{world}:{district}:{ward}:{(apartment ? -1 : plot)}:{division}:{room}:{zone}";
     }
 

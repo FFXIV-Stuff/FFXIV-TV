@@ -362,14 +362,15 @@ public sealed partial class MainWindow
         ImGui.TextDisabled("Tip: nudge Offset Z by ~0.005-0.01 toward the viewer to avoid z-fighting with a frame.");
 
         ImGui.Separator();
-        ImGui.Text("Housing presets (stored per territory)");
-        string[] names = _config.Presets.Select(p => $"{p.Name}  [zone {p.TerritoryId}]").ToArray();
+        ImGui.Text("Housing presets (saved per house, apartment or chamber room)");
+        if (_pin.LocationLabelNow.Length > 0) ImGui.TextDisabled("You are in: " + _pin.LocationLabelNow);
+        string[] names = _config.Presets.Select(p => $"{p.Name}  [{(p.LocationLabel.Length > 0 ? p.LocationLabel : "zone " + p.TerritoryId)}]").ToArray();
         if (_presetIndex >= names.Length) _presetIndex = -1;
         string active = _config.ActivePresetName;
         int activeIdx = string.IsNullOrEmpty(active) ? -1 : _config.Presets.FindIndex(p => p.Name == active);
         if (active != _lastActivePreset) { _lastActivePreset = active; _presetIndex = activeIdx; }
         if (activeIdx >= 0)
-            ImGui.TextColored(new Vector4(0.3f, 0.9f, 0.3f, 1f), $"Current preset: {_config.Presets[activeIdx].Name}  [zone {_config.Presets[activeIdx].TerritoryId}]");
+            ImGui.TextColored(new Vector4(0.3f, 0.9f, 0.3f, 1f), $"Current preset: {_config.Presets[activeIdx].Name}  [{(_config.Presets[activeIdx].LocationLabel.Length > 0 ? _config.Presets[activeIdx].LocationLabel : "zone " + _config.Presets[activeIdx].TerritoryId)}]");
         else
             ImGui.TextColored(new Vector4(0.95f, 0.75f, 0.2f, 1f), "Current preset: none (settings not saved as a preset)");
         ImGui.SetNextItemWidth(320);

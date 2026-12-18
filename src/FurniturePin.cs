@@ -32,6 +32,9 @@ public sealed class ScreenPreset
 {
     public string Name        { get; set; } = "";
     public ushort TerritoryId { get; set; }
+    // Where the preset was saved: data centre, world, district, ward, plot, apartment/chamber room. Empty on old presets.
+    public string Location      { get; set; } = "";
+    public string LocationLabel { get; set; } = "";
     public FurniturePin Pin   { get; set; } = new FurniturePin();
 
     public Vector3 Center { get; set; }
@@ -61,7 +64,13 @@ public sealed unsafe class FurniturePinService : IDisposable
     private int _cachedSlot = -1;
     private IGameObject? _cachedObj;
     private int _frame;
-    private uint? _pendingTerritory;
+    private string? _lastLocation;
+    private long _locationPoll;
+
+    // Key of the place the player is in right now (null while housing data is still loading). Updated twice a second.
+    public string? LocationNow { get; private set; }
+    public string LocationLabelNow { get; private set; } = "";
+    public bool InHousing => LocationNow != null && !LocationNow.StartsWith("t:");
 
     public string Status { get; private set; } = "Not pinned";
 
@@ -226,7 +235,6 @@ public sealed unsafe class FurniturePinService : IDisposable
     {
         _config = config; _objects = objects; _targets = targets; _clientState = clientState; _data = data;
         _clientState.TerritoryChanged += OnTerritoryChanged;
-        if (_config.AutoLoadPreset && _clientState.TerritoryType != 0) _pendingTerritory = _clientState.TerritoryType;
     }
 
     public void Dispose() => _clientState.TerritoryChanged -= OnTerritoryChanged;
@@ -638,6 +646,60 @@ public sealed unsafe class FurniturePinService : IDisposable
     }
 
 
+    // Housing: data centre, world, district, ward, plot, division, room and interior type, so every house, apartment
+    // and chamber room gets its own key. Anywhere else the territory alone is the key.
+    private string? ComputeLocation(out string label)
+    {
+        label = "";
+        ushort zone = (ushort)_clientState.TerritoryType;
+        var hm = FFXIVClientStructs.FFXIV.Client.Game.HousingManager.Instance();
+        if (hm == null || hm->CurrentTerritory == null) { label = $"zone {zone}"; return $"t:{zone}"; }
+
+        int ward, plot, division, room; ushort district, world; bool apartment = false;
+        if (hm->IsInside())
+        {
+            var id = hm->GetCurrentIndoorHouseId();
+            ward = id.WardIndex; plot = id.PlotIndex; division = id.ApartmentDivision; room = id.RoomNumber;
+            district = id.TerritoryTypeId; world = id.WorldId; apartment = id.IsApartment;
+        }
+        else
+        {
+            ward = hm->GetCurrentWard(); plot = hm->GetCurrentPlot(); division = hm->GetCurrentDivision(); room = hm->GetCurrentRoom();
+            district = zone; world = 0;
+        }
+        if (ward < 0 || ward > 60) return null;    // housing data not loaded yet
+        var player = _objects.LocalPlayer;
+        if (world == 0 && player != null) world = (ushort)player.CurrentWorld.RowId;
+        if (world == 0) return null;
+
+        uint dc = 0; string worldName = "world " + world;
+        var row = _data.GetExcelSheet<Lumina.Excel.Sheets.World>()?.GetRowOrDefault(world);
+        if (row is { } w) { dc = w.DataCenter.RowId; worldName = w.Name.ToString(); }
+
+        label = apartment ? $"{worldName}, ward {ward + 1}, apartment {room}"
+              : room > 0 ? $"{worldName}, ward {ward + 1}, plot {plot + 1}, room {room}"
+              : $"{worldName}, ward {ward + 1}, plot {plot + 1}";
+        return $"{dc}:{world}:{district}:{ward}:{(apartment ? -1 : plot)}:{division}:{room}:{zone}";
+    }
+
+    public ScreenPreset? FindPreset(string location)
+    {
+        bool housing = !location.StartsWith("t:");
+        ushort zone = (ushort)_clientState.TerritoryType;
+        foreach (var p in _config.Presets)
+        {
+            if (p.Location.Length > 0) { if (p.Location == location) return p; }
+            else if (!housing && p.TerritoryId == zone) return p;      // old preset: only for non-housing zones
+        }
+        return null;
+    }
+
+    private void RefreshLocation()
+    {
+        try { LocationNow = ComputeLocation(out var label); LocationLabelNow = label; }
+        catch { LocationNow = null; }
+    }
+
     public void SavePreset(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return;
@@ -645,10 +707,13 @@ public sealed unsafe class FurniturePinService : IDisposable
         var preset = new ScreenPreset
         {
             Name = name.Trim(), TerritoryId = (ushort)_clientState.TerritoryType, Pin = _config.Pin.Clone(),
+            Location = LocationNow ?? "", LocationLabel = LocationLabelNow,
             Center = s.Center, Yaw = s.YawDegrees, Pitch = s.PitchDegrees, Roll = s.RollDegrees,
             Width = s.Width, Height = s.Height, Depth = s.Depth,
         };
-        int i = _config.Presets.FindIndex(p => p.Name.Equals(preset.Name, StringComparison.OrdinalIgnoreCase));
+        // Same place replaces the preset; an old preset (no location) with the same name is adopted by this place.
+        int i = _config.Presets.FindIndex(p => (preset.Location.Length > 0 && p.Location == preset.Location)
+                                             || (p.Location.Length == 0 && p.Name.Equals(preset.Name, StringComparison.OrdinalIgnoreCase)));
         if (i >= 0) _config.Presets[i] = preset; else _config.Presets.Add(preset);
         _config.ActivePresetName = preset.Name;
         _config.Save();
@@ -675,7 +740,7 @@ public sealed unsafe class FurniturePinService : IDisposable
     private void OnTerritoryChanged(uint territory)
     {
         _cachedSlot = -1; _cachedObj = null;
-        if (_config.AutoLoadPreset) _pendingTerritory = territory;   // apply on the framework thread, once objects exist
+        _lastLocation = null; LocationNow = null;   // re-read the place once the new area has loaded
     }
 
 
@@ -683,16 +748,24 @@ public sealed unsafe class FurniturePinService : IDisposable
     {
         _frame++;
 
-        if (_pendingTerritory is { } t && _objects.LocalPlayer != null)
+        if (Environment.TickCount64 - _locationPoll > 500)
         {
-            _pendingTerritory = null;
-            var preset = _config.Presets.FirstOrDefault(p => p.TerritoryId == (ushort)t);
-            if (preset != null)
+            _locationPoll = Environment.TickCount64;
+            RefreshLocation();
+            if (LocationNow is { } loc && loc != _lastLocation && _objects.LocalPlayer != null)
             {
-                LoadPreset(preset);
-                Plugin.Log.Info($"[FFXIV-TV] Auto-loaded preset '{preset.Name}' for territory {t}");
+                _lastLocation = loc;
+                if (_config.AutoLoadPreset)
+                {
+                    var preset = FindPreset(loc);
+                    if (preset != null)
+                    {
+                        LoadPreset(preset);
+                        Plugin.Log.Info($"[FFXIV-TV] Auto-loaded preset '{preset.Name}' for {LocationLabelNow}");
+                    }
+                    else _config.ActivePresetName = "";
+                }
             }
-            else _config.ActivePresetName = "";
         }
 
         if (Environment.TickCount64 - _lastSelPoll > 100) { _lastSelPoll = Environment.TickCount64; TrackSelection(); }

@@ -177,16 +177,13 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly EstateMusicMute _estateMusic = new();
 
-    private unsafe bool HiddenForNoPreset()
+    private bool HiddenForNoPreset()
     {
         if (!Config.HideScreenWithoutPreset) return false;
         // Someone hosting or joined to a room needs the screen even without a preset of their own.
         if (_watch.Role != WatchRole.None || _sync.Mode == NetworkMode.Client) return false;
-        var housing = FFXIVClientStructs.FFXIV.Client.Game.HousingManager.Instance();
-        if (housing == null || housing->CurrentTerritory == null) return false;
-        ushort zone = (ushort)ClientState.TerritoryType;
-        foreach (var p in Config.Presets) if (p.TerritoryId == zone) return false;
-        return true;
+        if (!_pin.InHousing || _pin.LocationNow is not { } loc) return false;
+        return _pin.FindPreset(loc) == null;
     }
     private ushort _videoZone;
 

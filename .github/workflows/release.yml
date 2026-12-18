@@ -1,0 +1,136 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ master ]
+    tags: [ 'v*' ]
+    paths-ignore:
+      - repo.json
+      - FFXIV-TV.json
+  workflow_dispatch:
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    env:
+      CATALOG_TOKEN: ${{ secrets.CATALOG_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Set build metadata
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path src/FFXIV-TV.csproj -Pattern '<Version>([^<]+)</Version>').Matches.Groups[1].Value
+          if (-not $version) { throw 'Could not read project version' }
+          $p = $version -split '\.'
+          $pluginVersion = "$($p[0]).$($p[1]).$($p[2]).${{ github.run_number }}"
+          "PLUGIN_VERSION=$pluginVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $repo = "https://github.com/$env:GITHUB_REPOSITORY"
+          $link = "$repo/releases/download/latest/latest.zip"
+          $manifest = Get-Content -Raw FFXIV-TV.json | ConvertFrom-Json
+          $manifest.AssemblyVersion = $pluginVersion
+          $manifest.RepoUrl = $repo
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content FFXIV-TV.json
+          $catalog = Get-Content -Raw repo.json | ConvertFrom-Json -NoEnumerate
+          $catalog[0].AssemblyVersion = $pluginVersion
+          $catalog[0].TestingAssemblyVersion = $pluginVersion
+          $catalog[0].RepoUrl = $repo
+          $catalog[0].DownloadLinkInstall = $link
+          $catalog[0].DownloadLinkUpdate = $link
+          $catalog[0].DownloadLinkTesting = $link
+          $catalog | ConvertTo-Json -Depth 10 -AsArray | Set-Content repo.json
+
+      - name: Download Dalamud
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://goatcorp.github.io/dalamud-distrib/stg/latest.zip -OutFile dalamud.zip
+          Expand-Archive dalamud.zip -DestinationPath "$env:USERPROFILE/dalamud" -Force
+          $lib = (Get-ChildItem "$env:USERPROFILE/dalamud" -Filter Dalamud.dll -Recurse | Select-Object -First 1).Directory.FullName
+          if (-not $lib) { throw 'Dalamud.dll was not found in the downloaded archive' }
+          "DALAMUD_LIB_PATH=$lib$([IO.Path]::DirectorySeparatorChar)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build plugin
+        shell: pwsh
+        run: dotnet build src/FFXIV-TV.csproj -c Release -p:DalamudLibPath="$env:DALAMUD_LIB_PATH" -p:Version=${{ env.PLUGIN_VERSION }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "src/bin/x64/Release"
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item "$out/*.dll" package
+          Copy-Item "$out/libvlc/win-x64/libvlc.dll" package -ErrorAction SilentlyContinue
+          Copy-Item "$out/libvlc/win-x64/libvlccore.dll" package -ErrorAction SilentlyContinue
+          if (Test-Path "$out/libvlc/win-x64/plugins") { Copy-Item "$out/libvlc/win-x64/plugins" package/plugins -Recurse }
+          Copy-Item FFXIV-TV.json package
+          New-Item release -ItemType Directory -Force | Out-Null
+          Compress-Archive -Path "package/*" -DestinationPath release/latest.zip
+
+      - name: Publish automatic update
+        if: github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: latest
+          make_latest: true
+          prerelease: false
+          files: release/latest.zip
+          overwrite_files: true
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/latest.zip
+          generate_release_notes: true
+
+      - name: Commit release metadata
+        if: github.ref == 'refs/heads/master'
+        shell: pwsh
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add FFXIV-TV.json repo.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "Update release metadata to $env:PLUGIN_VERSION [skip ci]"; git pull --rebase origin master; git push origin HEAD:master }
+
+      - name: Check out central plugin catalog
+        if: github.ref == 'refs/heads/master' && env.CATALOG_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          repository: FFXIV-Stuff/repo
+          token: ${{ secrets.CATALOG_TOKEN }}
+          path: catalog
+
+      - name: Update central plugin catalog
+        if: github.ref == 'refs/heads/master' && env.CATALOG_TOKEN != ''
+        shell: pwsh
+        working-directory: catalog
+        run: |
+          $catalog = Get-Content -Raw repo.json | ConvertFrom-Json -NoEnumerate
+          $source = (Get-Content -Raw ..\repo.json | ConvertFrom-Json -NoEnumerate)[0]
+          $entry = @($catalog | Where-Object { $_.InternalName -eq 'FFXIV-TV' })[0]
+          if (-not $entry) { $catalog += $source } else {
+            foreach ($prop in $source.PSObject.Properties.Name) { $entry.$prop = $source.$prop }
+          }
+          $catalog | ConvertTo-Json -Depth 10 -AsArray | Set-Content repo.json
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add repo.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) { git commit -m "Update FFXIV-TV to $env:PLUGIN_VERSION"; git push origin HEAD:main }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FFXIV-TV-${{ env.PLUGIN_VERSION }}
+          path: release/latest.zip

@@ -20,6 +20,10 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IChatGui                ChatGui         { get; private set; } = null!;
     [PluginService] internal static IGameInteropProvider    GameInterop     { get; private set; } = null!;
     [PluginService] internal static ISigScanner             SigScanner      { get; private set; } = null!;
+    [PluginService] internal static IFramework              Framework       { get; private set; } = null!;
+    [PluginService] internal static ITargetManager          TargetManager   { get; private set; } = null!;
+    [PluginService] internal static IClientState            ClientState     { get; private set; } = null!;
+    [PluginService] internal static IDataManager            DataManager     { get; private set; } = null!;
 
     private const string CmdMain = "/fftv";
 
@@ -70,6 +74,10 @@ public sealed class Plugin : IDalamudPlugin
     // Phase 4: Network sync (host/client)
     private readonly SyncCoordinator _sync;
 
+    // Watch Together + furniture pinning
+    private readonly SyncManager         _watch;
+    private readonly FurniturePinService _pin;
+
     private readonly MainWindow _mainWindow;
 
     // Status API — lets Claude (and anyone) verify which version is loaded.
@@ -89,7 +97,10 @@ public sealed class Plugin : IDalamudPlugin
         _videoPlayer    = new VideoPlayer(PluginInterface.AssemblyLocation.DirectoryName!);
         _browserPlayer  = new BrowserPlayer(PluginInterface.AssemblyLocation.DirectoryName!);
         _sync           = new SyncCoordinator(_videoPlayer);
+        _watch          = new SyncManager(_sync, Config);
+        _pin            = new FurniturePinService(Config, ObjectTable, TargetManager, ClientState, DataManager);
         _mainWindow     = new MainWindow(Config, ObjectTable);
+        _mainWindow.SetWatch(_watch, _pin);
         _mainWindow.SetSync(_sync);
         _mainWindow.SetBrowserPlayer(_browserPlayer);
         _mainWindow.SetD3DRenderer(_d3dRenderer);
@@ -108,6 +119,9 @@ public sealed class Plugin : IDalamudPlugin
         _statusApi.SetPyonPix(_pyonPix);
         _statusApi.SetPyonPixExact(_pyonPixExact);
 
+        _sync.MaxQuality     = Config.MaxQuality;
+        _sync.CookiesFile    = Config.CookiesFile;
+        _sync.CookiesBrowser = Config.CookiesBrowser;
         _sync.Volume = Config.Volume;
         _sync.Muted  = Config.Muted;
 
@@ -150,12 +164,41 @@ public sealed class Plugin : IDalamudPlugin
 
         PluginInterface.UiBuilder.Draw       += OnDraw;
         PluginInterface.UiBuilder.OpenMainUi += OnOpenMainUi;
+        Framework.Update                     += OnFrameworkUpdate;
 
         Log.Info("[FFXIV-TV] Loaded.");
     }
 
+    private void OnFrameworkUpdate(IFramework _)
+    {
+        try { _pin.Update(); _watch.Update(); StopVideoWhenZoneChanges(); }
+        catch (Exception ex) { Log.Error(ex, "[FFXIV-TV] framework update failed"); }
+    }
+
+    private ushort _videoZone;
+
+    // Leaving the instance (zone change) that was playing a video stops it, so it never keeps playing elsewhere.
+    private void StopVideoWhenZoneChanges()
+    {
+        ushort zone = (ushort)ClientState.TerritoryType;
+        bool active = _sync.IsPlaying || _sync.IsPaused;
+        if (!active) { _videoZone = 0; return; }
+        if (_videoZone == 0) { _videoZone = zone; return; }
+        if (zone == 0 || zone == _videoZone) return;               // 0 = loading screen
+        _videoZone = zone;
+        // In a watch room the room keeps the video in sync, so only stop for standalone playback.
+        if (_watch.Role == WatchRole.None)
+        {
+            Log.Info("[FFXIV-TV] Zone changed - stopping the video.");
+            _sync.Stop();
+        }
+    }
+
     public void Dispose()
     {
+        Framework.Update                     -= OnFrameworkUpdate;
+        _watch.Dispose();
+        _pin.Dispose();
         PluginInterface.UiBuilder.Draw       -= OnDraw;
         PluginInterface.UiBuilder.OpenMainUi -= OnOpenMainUi;
         CommandManager.RemoveHandler(CmdMain);

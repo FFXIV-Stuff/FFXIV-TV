@@ -13,6 +13,7 @@
 const http    = require('http');
 const crypto  = require('crypto');
 const { WebSocketServer, WebSocket } = require('ws');
+const watch  = require('./rooms');
 
 const PORT  = process.env.PORT || 8080;
 const rooms = new Map(); // code -> { hostWs, clients: Set<WebSocket>, createdAt }
@@ -28,11 +29,11 @@ function makeCode() {
 // ── HTTP server (health check + room count) ───────────────────────────────────
 const httpServer = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ service: 'ffxiv-tv-relay', rooms: rooms.size }));
+    res.end(JSON.stringify({ service: 'ffxiv-tv-relay', rooms: rooms.size, watchRooms: watch.roomCount() }));
 });
 
 // ── WebSocket server ──────────────────────────────────────────────────────────
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 });
 
 wss.on('connection', (ws, req) => {
     const url      = new URL(req.url, 'http://x');
@@ -44,7 +45,8 @@ wss.on('connection', (ws, req) => {
     } else if (joinMatch) {
         handleClient(ws, joinMatch[1].toUpperCase());
     } else {
-        ws.close(4000, 'Unknown path');
+        // Watch-Together JSON room protocol (see rooms.js) on any other path, e.g. ws://host:8080/
+        watch.handleConnection(ws);
     }
 });
 

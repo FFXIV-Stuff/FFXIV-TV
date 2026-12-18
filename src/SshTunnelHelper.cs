@@ -19,7 +19,7 @@ public sealed class SshTunnelHelper : ITunnel, IDisposable
     public string  Status    { get; private set; } = string.Empty;
     public string? TunnelUrl { get; private set; }
 
-    private static readonly Regex UrlRegex = new(@"https://([a-z0-9-]+\.(?:lhr\.life|localhost\.run))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex UrlRegex = new(@"https://([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:lhr\.life|localhost\.run))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static string SshPath()
     {
@@ -71,7 +71,7 @@ public sealed class SshTunnelHelper : ITunnel, IDisposable
     private void ParseLine(string? line)
     {
         if (line == null || TunnelUrl != null) return;
-        if (line.Trim().Length > 0)
+        if (line.Trim().Length > 0 && !line.Contains('\u001b'))
         {
             lock (_recent) { _recent.Enqueue(line.Length > 140 ? line[..140] : line); while (_recent.Count > 4) _recent.Dequeue(); }
             Plugin.Log.Debug($"[FFXIV-TV] localhost.run: {line}");

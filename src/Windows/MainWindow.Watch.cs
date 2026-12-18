@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     private string _watchJoinBuffer  = string.Empty;
     private string _watchInviteBuffer = string.Empty;
     private string? _watchVpnBuffer;
+    private string? _watchNgrokBuffer;
     private string? _watchServerBuffer;
     private float   _watchSeekDrag   = -1f;
 
@@ -55,6 +56,13 @@ public sealed partial class MainWindow
             int mode = Math.Clamp(_config.WatchHostMode, 0, 2);
             ImGui.SetNextItemWidth(260);
             if (ImGui.Combo("Connection##hostmode", ref mode, modes, modes.Length)) { _config.WatchHostMode = mode; _config.Save(); }
+            if (mode == 0)
+            {
+                _watchNgrokBuffer ??= _config.NgrokAuthToken;
+                ImGui.SetNextItemWidth(260);
+                if (ImGui.InputText("ngrok token (optional)##ngroktoken", ref _watchNgrokBuffer, 120, ImGuiInputTextFlags.Password)) { _config.NgrokAuthToken = _watchNgrokBuffer.Trim(); _config.Save(); }
+                ImGui.TextDisabled("Free account at ngrok.com. With a token, ngrok is tried first; without one, Cloudflare then localhost.run.");
+            }
             if (mode == 2)
             {
                 _watchVpnBuffer ??= _config.WatchVpnAddress;

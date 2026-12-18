@@ -121,7 +121,7 @@ public sealed class SyncManager : IDisposable
                 if (ok) { LocalServer.CustomIp = ip.ToString(); }
                 break;
             default:
-                ok = LocalServer.StartWithTunnel(Plugin.PluginInterface.AssemblyLocation.DirectoryName ?? ".", port);
+                ok = LocalServer.StartWithTunnel(Plugin.PluginInterface.AssemblyLocation.DirectoryName ?? ".", port, _config.NgrokAuthToken);
                 break;
         }
         if (!ok) { _status = "Could not start server: " + LocalServer.LastError; return; }

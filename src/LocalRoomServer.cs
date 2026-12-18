@@ -65,21 +65,36 @@ public sealed class LocalRoomServer : IDisposable
     public string  TunnelStatus => _tunnel?.Status ?? "";
     public string  TunnelProvider => _tunnel?.Name ?? "";
 
-    public bool StartWithTunnel(string pluginDir, int port)
+    public bool StartWithTunnel(string pluginDir, int port, string ngrokToken = "")
     {
         if (!Start(port, useUpnp: false)) return false;
         UPnPStatus = "";
         var ct = _cts?.Token ?? CancellationToken.None;
-        _ = Task.Run(() => RunTunnelAsync(pluginDir, port, ct));
+        _ = Task.Run(() => RunTunnelAsync(pluginDir, port, ngrokToken, ct));
         return true;
     }
 
-    // Cloudflare first. Its quick-tunnel names sometimes never appear in DNS, so when the address does not resolve
+    // ngrok first when a token is set, then Cloudflare. Its quick-tunnel names sometimes never appear in DNS, so when the address does not resolve
     // within 30 s the tunnel switches to localhost.run over SSH.
-    private async Task RunTunnelAsync(string pluginDir, int port, CancellationToken ct)
+    private async Task RunTunnelAsync(string pluginDir, int port, string ngrokToken, CancellationToken ct)
     {
         try
         {
+            if (!string.IsNullOrWhiteSpace(ngrokToken))
+            {
+                var ng = new NgrokHelper(pluginDir, ngrokToken);
+                _tunnel = ng;
+                await ng.StartAsync(port, ct);
+                for (int i = 0; i < 60 && ng.TunnelUrl == null && !ct.IsCancellationRequested; i++)
+                {
+                    if (ng.Status.StartsWith("ngrok stopped") || ng.Status.Contains("failed") || ng.Status.StartsWith("Could not")) break;
+                    await Task.Delay(1000, ct);
+                }
+                if (ng.TunnelUrl != null || ct.IsCancellationRequested) return;
+                Plugin.Log.Warning($"[FFXIV-TV] ngrok did not open a tunnel ({ng.Status}) - trying Cloudflare");
+                ng.Dispose();
+            }
+
             var cf = new CloudflaredHelper(pluginDir);
             _tunnel = cf;
             await cf.StartAsync(port, ct, watchdog: false);

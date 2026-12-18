@@ -17,6 +17,6 @@
   "CategoryTags": [
     "Social"
   ],
-  "AssemblyVersion": "0.6.0.13",
+  "AssemblyVersion": "0.6.0.14",
   "Changelog": "Watch Together: self-hosted room server (relay-server) with host/guest roles, shared queue (guests can add), late-join sync, 1s drift correction and 4s heartbeat. Furniture pinning: pin the screen to nearby/targeted housing objects, offset/rotation/size sliders, per-territory presets with auto-load. Security: yt-dlp URL argument-injection fix, status API no longer sends CORS headers."
 }

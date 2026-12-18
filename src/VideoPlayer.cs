@@ -111,22 +111,126 @@ public sealed class VideoPlayer : IDisposable
     // ── Config ────────────────────────────────────────────────────────────────
     private readonly string _pluginDir;
 
-    /// <summary>
-    /// Optional path to yt-dlp.exe. If empty, auto-discovers from plugin dir then system PATH.
-    /// </summary>
     public string YtDlpPath { get; set; } = string.Empty;
+
+    // Maximum video height to pick (0 = best available). Higher costs more CPU (software decode) and upload bandwidth.
+    public int MaxQuality { get; set; } = 0;
+
+    public string CookiesFile { get; set; } = string.Empty;
+
+    public string CookiesBrowser { get; set; } = string.Empty;
+
+    private static readonly string[] AllowedCookieBrowsers =
+        { "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "safari", "whale" };
+
+    // Inserts the cookie arguments (if configured) into a yt-dlp argument list. Values are
+    // passed as separate arguments, never through a shell string.
+    private List<string> WithCookieArgs(IEnumerable<string> beforeSeparator, bool skipBrowser = false)
+    {
+        var list = new List<string>(beforeSeparator);
+        string file = CookiesFile?.Trim() ?? string.Empty;
+        string browser = CookiesBrowser?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (file.Length > 0 && File.Exists(file)) { list.Add("--cookies"); list.Add(CookieCopy(file)); }
+        else if (!skipBrowser && browser.Length > 0 && Array.IndexOf(AllowedCookieBrowsers, browser) >= 0)
+        { list.Add("--cookies-from-browser"); list.Add(browser); }
+        return list;
+    }
+
+    // yt-dlp rewrites the cookie file it is given, and YouTube rotates cookies on use, so the real
+    // export would be overwritten with a logged-out jar. Give it a throwaway copy instead.
+    private static string CookieCopy(string file)
+    {
+        try
+        {
+            string copy = Path.Combine(Path.GetTempPath(), "ffxivtv-ck-" + Guid.NewGuid().ToString("N") + ".txt");
+            File.Copy(file, copy, true);
+            _ = Task.Delay(TimeSpan.FromMinutes(3)).ContinueWith(_ => { try { File.Delete(copy); } catch { } });
+            return copy;
+        }
+        catch { return file; }
+    }
+
+    public string VlcLog { get { lock (_vlcLog) return string.Join(" | ", _vlcLog); } }
+    private readonly Queue<string> _vlcLog = new();
+
+    public string VlcState => _player == null ? "NotInitialized" : _player.State.ToString();
 
     // ── Status ────────────────────────────────────────────────────────────────
     private string _status = "Stopped";
-    public string Status => _status;
+    private long   _sizeCheckedAt;
+    private uint   _sizeW, _sizeH;
+    private string _sizeText = "";
+    public string Status
+    {
+        get
+        {
+            if (_status == "Playing" && _player != null)
+            {
+                switch (_player.State)
+                {
+                    case VLCState.Opening:
+                    case VLCState.Buffering:
+                        if (_framesDecoded == 0 && Environment.TickCount64 - _startTicks > 45000)
+                            return "Error: the stream did not start within 45 s" + LastVlcProblem();
+                        return _player.State == VLCState.Opening ? "Opening stream..." : "Buffering...";
+                    case VLCState.Error:     return "Error: LibVLC could not play this stream" + LastVlcProblem();
+                    case VLCState.Stopped:
+                    case VLCState.Ended:
+                    case VLCState.NothingSpecial:
+                        if (_framesDecoded == 0)
+                        {
+                            // VLC gave up without a frame: say why instead of showing "Starting..." forever.
+                            string why = VlcFailureReason();
+                            if (why.Length > 0) return "Error: " + why;
+                            if (Environment.TickCount64 - _startTicks > 20000) return "Error: the stream did not start (no frames received)";
+                            return "Starting...";
+                        }
+                        return "Stopped";
+                }
+            }
+            if (_status == "Playing" && _player != null && _framesDecoded == 0
+                && _proxy.LastError.Length > 0 && Environment.TickCount64 - _startTicks > 8000)
+                return "Error: " + _proxy.LastError + " - the stream could not be read.";
+            if (_status == "Playing" && _player != null && _framesDecoded > 0)
+            {
+                long now = Environment.TickCount64;
+                if (now - _sizeCheckedAt > 1000 || _sizeText.Length == 0)
+                {
+                    _sizeCheckedAt = now;
+                    uint w = 0, h = 0;
+                    try { _player.Size(0, ref w, ref h); } catch { }
+                    if (w > 0 && h > 0 && (w != _sizeW || h != _sizeH)) { _sizeW = w; _sizeH = h; _sizeText = $"Playing {w}x{h}"; }
+                }
+                if (_sizeText.Length > 0) return _sizeText;
+            }
+            return _status;
+        }
+    }
 
-    /// <summary>The path or URL most recently passed to Play(). Empty when stopped.</summary>
+    private long _startTicks = Environment.TickCount64;
+
+    private string VlcFailureReason()
+    {
+        if (_proxy.LastError.Length > 0) return _proxy.LastError + " - the stream could not be read.";
+        string log = VlcLog;
+        if (log.Length == 0) return "";
+        string low = log.ToLowerInvariant();
+        if (low.Contains("http 403")) return "the video server refused the connection (HTTP 403). Add your cookies in the Cookies section and try again.";
+        if (low.Contains("http 404")) return "the stream was not found (HTTP 404).";
+        if (low.Contains("http 410")) return "the stream link has expired - press Play again.";
+        if (low.Contains("http 429")) return "too many requests (HTTP 429) - wait a moment and try again.";
+        if (low.Contains("unable to open") || low.Contains("can't be opened") || low.Contains("connection error"))
+            return "VLC could not open the stream (" + _vlcLog.LastOrDefault() + ")";
+        return "";
+    }
+
+    private string LastVlcProblem()
+    {
+        lock (_vlcLog) return _vlcLog.Count > 0 ? " (" + _vlcLog.Last() + ")" : "";
+    }
+
     public string CurrentPath { get; private set; } = string.Empty;
 
-    /// <summary>
-    /// Fired (on a background thread) when the current media reaches its end.
-    /// Subscriber is responsible for deciding whether to loop, advance playlist, etc.
-    /// </summary>
     public event Action? EndOfMedia;
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -170,14 +274,42 @@ public sealed class VideoPlayer : IDisposable
         return (px[idx], px[idx + 1], px[idx + 2], px[idx + 3]);
     }
 
-    /// <summary>Playback volume 0–100. Applied immediately to the LibVLC player, or stored for when it initializes.</summary>
     public int Volume
     {
-        get => _player?.Volume ?? _pendingVolume;
-        set { _pendingVolume = Math.Clamp(value, 0, 100); if (_player != null) _player.Volume = _pendingVolume; }
+        get => _pendingVolumeSet ? _pendingVolume : (_player?.Volume ?? _pendingVolume);
+        set
+        {
+            _pendingVolume = Math.Clamp(value, 0, 100);
+            _pendingVolumeSet = true;
+            if (_player == null) return;
+            // Apply on a worker, coalescing rapid changes to the latest value, so dragging the slider never
+            // blocks the game's UI thread on LibVLC's audio lock.
+            if (Interlocked.Exchange(ref _volWorker, 1) == 1) return;
+            Task.Run(() =>
+            {
+                try
+                {
+                    int last = -1;
+                    while (true)
+                    {
+                        int v = _pendingVolume;
+                        if (v != last) { last = v; try { var pl = _player; if (pl != null) { var sw = Stopwatch.StartNew(); pl.Volume = v; sw.Stop(); VolumeSetMs = sw.ElapsedMilliseconds; VolumeSetCount++; VolumeSetMsMax = Math.Max(VolumeSetMsMax, VolumeSetMs); } } catch { } }
+                        else
+                        {
+                            Volatile.Write(ref _volWorker, 0);
+                            if (_pendingVolume == last) break;
+                            if (Interlocked.Exchange(ref _volWorker, 1) == 1) break;
+                        }
+                    }
+                }
+                catch { Volatile.Write(ref _volWorker, 0); }
+            });
+        }
     }
+    public long VolumeSetMs, VolumeSetMsMax, VolumeSetCount;
+    private bool _pendingVolumeSet;
+    private int  _volWorker;
 
-    /// <summary>Mute/unmute audio without affecting the stored volume level.</summary>
     public bool Muted
     {
         get => _player?.Mute ?? _pendingMuted;
@@ -290,10 +422,6 @@ public sealed class VideoPlayer : IDisposable
         }
     }
 
-    /// <summary>
-    /// Initializes LibVLC on first use. Loads ~200 native VLC plugin DLLs into the process.
-    /// Called exactly once, from Play(), before any MediaPlayer interaction.
-    /// </summary>
     private void EnsureVlcInitialized()
     {
         if (_libVlc != null) return;
@@ -302,31 +430,68 @@ public sealed class VideoPlayer : IDisposable
         // Disable hardware video acceleration so decoded frames are delivered via our
         // LockCallback/DisplayCallback in BGRA format. With HW accel enabled, VLC sends
         // video to the GPU directly and never calls our callbacks → audio plays, no video.
-        _libVlc = new LibVLC(enableDebugLogs: false, "--avcodec-hw=none");
+        _libVlc = new LibVLC(enableDebugLogs: false, "--avcodec-hw=none", "--network-caching=1000");
         _player = new MediaPlayer(_libVlc);
         _player.Volume = _pendingVolume;
         _player.Mute   = _pendingMuted;
         _player.EndReached += OnEndReached;
+        _player.EncounteredError += (_, _) =>
+        {
+            _status = "Playing";
+            Plugin.Log.Warning($"[FFXIV-TV] LibVLC EncounteredError. Recent: {VlcLog}");
+        };
+        _libVlc.Log += (_, e) =>
+        {
+            if (e.Level != LogLevel.Error && e.Level != LogLevel.Warning) return;
+            lock (_vlcLog)
+            {
+                _vlcLog.Enqueue($"{e.Module}: {e.Message}");
+                while (_vlcLog.Count > 12) _vlcLog.Dequeue();
+            }
+        };
 
         Plugin.Log.Info("[FFXIV-TV] VideoPlayer: LibVLC initialized (first Play call).");
     }
 
-    /// <summary>Called once D3DRenderer is initialized. Must be called before Play().</summary>
     public void SetDevice(ID3D11Device device) => _device = device;
 
     // ── Playback ──────────────────────────────────────────────────────────────
+
+    private static bool IsNetworkUrl(string s) =>
+        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+    public static bool IsSafeUrl(string s) =>
+        s.Length <= 2048 && Uri.TryCreate(s, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https")
+        && !s.Any(c => c == '"' || c == '\'' || char.IsWhiteSpace(c) || char.IsControl(c));
+
+    private long _resumeMs;
+
+    public bool ReloadAtCurrentPosition()
+    {
+        if (_player == null || string.IsNullOrEmpty(CurrentPath) || !IsNetworkUrl(CurrentPath)) return false;
+        if (!IsPlaying && !IsPaused) return false;
+        long t = Math.Max(0, _player.Time);
+        Play(CurrentPath, forceRestart: true, resumeMs: t);
+        return true;
+    }
 
     /// <summary>
     /// Plays a local file path OR an HTTP/HTTPS URL (including YouTube).
     /// Cancels any in-flight Play() task before starting the new one.
     /// </summary>
-    public void Play(string pathOrUrl)
+    public void Play(string pathOrUrl, bool forceRestart = false, long resumeMs = 0)
     {
+        // Reject URLs that could smuggle arguments/control characters into helper processes.
+        if (IsNetworkUrl(pathOrUrl) && !IsSafeUrl(pathOrUrl))
+        {
+            _status = "Rejected unsafe URL";
+            Plugin.Log.Warning("[FFXIV-TV] Rejected URL containing quotes/whitespace/control characters");
+            return;
+        }
         // Initialize LibVLC on first use (loads native VLC DLLs into the process).
         EnsureVlcInitialized();
 
         // If paused, resume rather than restart.
-        if (IsPaused)
+        if (IsPaused && !forceRestart)
         {
             _player!.Play();
             _status = "Playing";
@@ -339,7 +504,8 @@ public sealed class VideoPlayer : IDisposable
         int version = Interlocked.Increment(ref _playVersion);
         Stop();
         CurrentPath = pathOrUrl;
-        _status = "Loading...";
+        _resumeMs = resumeMs;
+        _status = resumeMs > 0 ? "Reloading..." : "Loading...";
 
         bool isUrl = pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                      pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
@@ -435,6 +601,13 @@ public sealed class VideoPlayer : IDisposable
                 byte* dst = (byte*)mapped.DataPointer;
                 fixed (byte* src = _pixels)
                 {
+                    if ((int)mapped.RowPitch == srcStride)
+                    {
+                        // Tightly packed: one copy instead of one per row (2160 calls at 4K).
+                        long total = (long)srcStride * _pixelHeight;
+                        Buffer.MemoryCopy(src, dst, total, total);
+                    }
+                    else
                     for (int y = 0; y < _pixelHeight; y++)
                         Buffer.MemoryCopy(
                             src + (long)y * srcStride,
@@ -512,6 +685,9 @@ public sealed class VideoPlayer : IDisposable
         {
             string streamUrl = url;
             Dictionary<string, string>? headers = null;
+            string? audioUrl = null;
+            uint vw = 1920, vh = 1080;
+            bool proxied = false;
 
             if (!IsDirectMediaUrl(url))
             {
@@ -540,12 +716,70 @@ public sealed class VideoPlayer : IDisposable
                         Plugin.Log.Warning("[FFXIV-TV] VideoPlayer: yt-dlp not found for pipe fallback — trying LibVLC directly (likely no audio).");
                     }
 
+                    var rv = resolved.Value;
+                    var vProbe = await ProbeStreamAsync(rv.Url, rv.Headers);
+                    var aProbe = rv.AudioUrl != null ? await ProbeStreamAsync(rv.AudioUrl, rv.Headers) : (true, "n/a");
+                    if (!vProbe.Ok || !aProbe.Item1)
+                    {
+                        string probeWhy = $"video {vProbe.Why}, audio {aProbe.Item2}, ip family {StreamHttp.FamilyFor(rv.Url)}";
+                        if (_playVersion != version) return;
+                        Plugin.Log.Warning("[FFXIV-TV] Direct stream was refused (HTTP 403 for non-browser clients) - trying a compatible YouTube client.");
+                        StreamInfo = $"chosen stream refused by the server ({probeWhy}) -> fallback client (360p)";
+                        _status = "Resolving URL...";
+                        var alt = await ResolveWithYtDlpAsync(url, allowSplit: false, playerClient: "tv_simply");
+                        if (_playVersion != version) return;
+                        if (alt.HasValue && !alt.Value.VideoOnly && (await ProbeStreamAsync(alt.Value.Url, alt.Value.Headers)).Ok)
+                        {
+                            Plugin.Log.Info("[FFXIV-TV] Using the compatible client's stream (lower quality).");
+                            resolved = alt;
+                        }
+                        else
+                        {
+                            string? pipePath2 = FindYtDlp();
+                            if (pipePath2 != null)
+                            {
+                                Plugin.Log.Info("[FFXIV-TV] Falling back to yt-dlp pipe (YouTube blocks direct streaming for this video).");
+                                StreamInfo = "all direct streams refused -> yt-dlp pipe";
+                                await PlayViaPipeAsync(url, pipePath2, version);
+                                return;
+                            }
+                            _status = "Error: YouTube refused the stream (HTTP 403) and yt-dlp was not found for the fallback";
+                            return;
+                        }
+                    }
+
                     streamUrl = resolved.Value.Url;
                     headers   = resolved.Value.Headers;
+                    audioUrl  = resolved.Value.AudioUrl;
+                    if (resolved.Value.Width >= 160 && resolved.Value.Height >= 90)
+                    {
+                        // Frame buffer matches the video (even sizes, capped at 4K) so no quality is lost to rescaling.
+                        vw = (uint)Math.Min(resolved.Value.Width,  3840) & ~1u;
+                        vh = (uint)Math.Min(resolved.Value.Height, 2160) & ~1u;
+                    }
+
+                    // YouTube stream URLs: serve them to VLC through the local proxy (VLC's own HTTP client is
+                    // refused with 403 for many videos). The proxy adds the headers and chunked ranges itself.
+                    if (IsGoogleVideoUrl(streamUrl))
+                    {
+                        _proxy.Clear();
+                        StreamInfo += " via local proxy";
+                        streamUrl = _proxy.Register(streamUrl, headers);
+                        if (!string.IsNullOrEmpty(audioUrl)) audioUrl = _proxy.Register(audioUrl, headers);
+                        headers = null;
+                        proxied = true;
+                    }
+                }
+                else if (_lastResolveUnsupported || _status == "Resolving URL...")
+                {
+                    Plugin.Log.Warning("[FFXIV-TV] VideoPlayer: yt-dlp could not resolve this URL  -  trying LibVLC directly.");
                 }
                 else
                 {
-                    Plugin.Log.Warning("[FFXIV-TV] VideoPlayer: yt-dlp failed or not found — trying LibVLC directly.");
+                    // yt-dlp reported a real error (cookies needed, private video, ...): keep the message
+                    // visible instead of feeding a web page URL to LibVLC and spinning forever.
+                    Plugin.Log.Warning($"[FFXIV-TV] VideoPlayer: {_status}");
+                    return;
                 }
             }
 
@@ -566,10 +800,19 @@ public sealed class VideoPlayer : IDisposable
                     media.AddOption($":http-referrer={origin}"); // LibVLC uses referrer for origin too
             }
 
-            // Generous network buffer — CDN streams can spike in latency.
-            media.AddOption(":network-caching=5000");
+            if (!string.IsNullOrEmpty(audioUrl))
+                media.AddOption($":input-slave={audioUrl}");
 
-            StartPlayback(media, 1920, 1080, version);
+            // Generous network buffer — CDN streams can spike in latency.
+            long resumeAt = Interlocked.Exchange(ref _resumeMs, 0);
+            if (resumeAt > 1000) media.AddOption($":start-time={resumeAt / 1000.0:F1}");
+
+            // LibVLC applies volume to audio when it is decoded, so the buffer length is also the delay before a
+            // volume change is heard. Streams served by the local proxy are stable, so use a short buffer
+            // (changes are heard in about a second); other remote streams keep the long buffer for jittery CDNs.
+            media.AddOption(proxied ? ":network-caching=1000" : ":network-caching=5000");
+
+            StartPlayback(media, vw, vh, version);
         }
         catch (Exception ex)
         {
@@ -582,6 +825,7 @@ public sealed class VideoPlayer : IDisposable
     {
         // Final version check immediately before touching shared state.
         // Guards against the window between the last async check and this call.
+        _startTicks = Environment.TickCount64;
         if (_playVersion != version)
         {
             media.Dispose();
@@ -589,6 +833,7 @@ public sealed class VideoPlayer : IDisposable
         }
 
         _framesDecoded   = 0;
+        _sizeText = ""; _sizeW = _sizeH = 0;
         AllocatePixelBuffer((int)vw, (int)vh);
         _pendingTexW     = (int)vw;
         _pendingTexH     = (int)vh;
@@ -611,33 +856,153 @@ public sealed class VideoPlayer : IDisposable
     {
         public readonly string                      Url;
         public readonly Dictionary<string, string>? Headers;
-        /// <summary>True when yt-dlp returned acodec=none (video-only, e.g. Reddit DASH).
-        /// In this case PlayViaPipeAsync is used instead of passing the URL directly to LibVLC.</summary>
         public readonly bool                        VideoOnly;
-        public ResolvedStream(string url, Dictionary<string, string>? headers, bool videoOnly = false)
-        { Url = url; Headers = headers; VideoOnly = videoOnly; }
+        public readonly string?                     AudioUrl;
+        public readonly int                         Width, Height;
+        public ResolvedStream(string url, Dictionary<string, string>? headers, bool videoOnly = false,
+                              string? audioUrl = null, int width = 0, int height = 0)
+        { Url = url; Headers = headers; VideoOnly = videoOnly; AudioUrl = audioUrl; Width = width; Height = height; }
     }
 
-    /// <summary>
-    /// Resolves a URL for broadcasting to sync clients.
-    /// Direct media URLs are returned as-is; YouTube/etc. are resolved via yt-dlp
-    /// so clients receive a plain stream URL and don't need yt-dlp themselves.
-    /// Returns the original URL if resolution fails.
-    /// </summary>
+    private static double AudioScore(JToken f)
+    {
+        double score = f["abr"]?.Value<double?>() ?? f["tbr"]?.Value<double?>() ?? 0;
+        string note = (f["format_note"]?.ToString() ?? "") + " " + (f["format_id"]?.ToString() ?? "");
+        // Never prefer YouTube's AI-dubbed / translated tracks: original language wins.
+        if (note.Contains("dubbed", StringComparison.OrdinalIgnoreCase)) score -= 100000;
+        if (note.Contains("original", StringComparison.OrdinalIgnoreCase)) score += 50000;
+        if ((f["language_preference"]?.Value<double?>() ?? 0) > 0) score += 20000;
+        if (note.Contains("drc", StringComparison.OrdinalIgnoreCase)) score -= 1000;
+        return score;
+    }
+
+    private static bool IsHttpFormat(JToken f)
+    {
+        string? proto = f["protocol"]?.ToString();
+        return (proto == "https" || proto == "http") && !string.IsNullOrEmpty(f["url"]?.ToString());
+    }
+
+    private static int CodecRank(string? vcodec) =>
+        vcodec == null ? 0 : vcodec.StartsWith("avc", StringComparison.OrdinalIgnoreCase) ? 3
+        : vcodec.StartsWith("vp9", StringComparison.OrdinalIgnoreCase) || vcodec.StartsWith("vp09", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+
+    private ResolvedStream? PickBestAdaptive(JObject obj)
+    {
+        if (obj["formats"] is not JArray formats) return null;
+        int cap = MaxQuality;
+        JToken? bestV = null, bestA = null, bestMuxed = null;
+        // HDR streams look washed out on an SDR screen texture, so SDR wins at the same height.
+        static double Score(JToken f) => (f["height"]?.Value<double?>() ?? 0) * 100000 + CodecRank(f["vcodec"]?.ToString()) * 10000 + (f["tbr"]?.Value<double?>() ?? 0)
+            - (((f["format_note"]?.ToString() ?? "").Contains("HDR", StringComparison.OrdinalIgnoreCase) || (f["dynamic_range"]?.ToString() ?? "SDR") != "SDR") ? 9000 : 0);
+        foreach (var f in formats)
+        {
+            if (!IsHttpFormat(f)) continue;
+            if ((f["format_note"]?.ToString() ?? "").Contains("dubbed", StringComparison.OrdinalIgnoreCase)) continue;
+            string? vc = f["vcodec"]?.ToString(), ac = f["acodec"]?.ToString();
+            bool hasV = !string.IsNullOrEmpty(vc) && vc != "none", hasA = !string.IsNullOrEmpty(ac) && ac != "none";
+            int h = f["height"]?.Value<int?>() ?? 0;
+            if (hasV && cap > 0 && h > cap) continue;
+            if (hasV && hasA) { if (bestMuxed == null || Score(f) > Score(bestMuxed)) bestMuxed = f; }
+            else if (hasV)    { if (bestV == null || Score(f) > Score(bestV)) bestV = f; }
+            else if (hasA)    { if (bestA == null || AudioScore(f) > AudioScore(bestA)) bestA = f; }
+        }
+
+        int hv = bestV?["height"]?.Value<int?>() ?? 0, hm = bestMuxed?["height"]?.Value<int?>() ?? 0;
+        JToken? chosen; string? audio = null;
+        if (bestV != null && bestA != null && (bestMuxed == null || hv > hm))
+        {
+            chosen = bestV; audio = bestA["url"]?.ToString();
+            if (audio != null && (audio.Contains('#') || audio.Any(char.IsWhiteSpace))) audio = null;
+            if (audio == null) chosen = bestMuxed;
+        }
+        else chosen = bestMuxed;
+        if (chosen == null) return null;
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (chosen["http_headers"] is JObject hj)
+            foreach (var prop in hj.Children<JProperty>()) headers[prop.Name] = prop.Value.ToString();
+
+        int w = chosen["width"]?.Value<int?>() ?? 0, hh = chosen["height"]?.Value<int?>() ?? 0;
+        StreamInfo = $"yt-dlp picked {w}x{hh} {chosen["vcodec"]} (cap {(cap > 0 ? cap + "p" : "none")})" + (audio != null ? $" + audio {bestA?["format_id"]}" : " (combined audio)");
+        return new ResolvedStream(chosen["url"]!.ToString(), headers.Count > 0 ? headers : null, false, audio, w, hh);
+    }
+
     public async Task<string> ResolveForBroadcastAsync(string url)
     {
         if (IsDirectMediaUrl(url)) return url;
-        var resolved = await ResolveWithYtDlpAsync(url);
+        var resolved = await ResolveWithYtDlpAsync(url, allowSplit: false);
         return resolved?.Url ?? url;
     }
 
-    /// <summary>
-    /// Uses yt-dlp -j (JSON dump) to extract both the stream URL and HTTP headers.
-    /// Headers (Referer, User-Agent, Origin) are required by many CDN streams.
-    /// Returns null if yt-dlp is not found or fails.
-    /// </summary>
-    private async Task<ResolvedStream?> ResolveWithYtDlpAsync(string url)
+    private static readonly HttpClient ProbeHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    // Asks the stream server for the first 2 bytes. Some YouTube stream URLs only answer a Chrome-looking
+    // TLS client and return 403 to everything else (VLC included), so we test before handing them to VLC.
+    private static async Task<(bool Ok, string Why)> ProbeStreamAsync(string url, Dictionary<string, string>? headers)
     {
+        // One retry for timeouts / server errors (a slow first connection must not downgrade the quality).
+        var first = await ProbeOnceAsync(url, headers);
+        if (first.Ok || first.Why == "HTTP 403" || first.Why == "HTTP 404" || first.Why == "HTTP 410") return first;
+        await Task.Delay(800);
+        var second = await ProbeOnceAsync(url, headers);
+        return second.Ok ? second : (false, second.Why + " (after retry)");
+    }
+
+    private static async Task<(bool Ok, string Why)> ProbeOnceAsync(string url, Dictionary<string, string>? headers)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (headers != null)
+                foreach (var kv in headers)
+                    if (!kv.Key.Equals("Range", StringComparison.OrdinalIgnoreCase) && !kv.Key.Equals("Host", StringComparison.OrdinalIgnoreCase))
+                        req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            req.Headers.TryAddWithoutValidation("Range", "bytes=0-1");
+            using var probeClient = StreamHttp.Create(url, TimeSpan.FromSeconds(15));
+            using var resp = await probeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            int code = (int)resp.StatusCode;
+            return (code is 200 or 206, "HTTP " + code);
+        }
+        catch (Exception ex) { return (false, ex.GetType().Name + ": " + (ex.InnerException?.Message ?? ex.Message)); }
+    }
+
+    private readonly StreamProxy _proxy = new();
+
+    public string StreamInfo { get; private set; } = string.Empty;
+
+    private static bool IsGoogleVideoUrl(string url)
+    {
+        try { return new Uri(url).Host.EndsWith(".googlevideo.com", StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
+    private volatile bool _lastResolveUnsupported;
+
+    private static string FriendlyYtDlpError(string stderr)
+    {
+        string? err = null;
+        foreach (var raw in stderr.Split('\n'))
+        {
+            var l = raw.Trim();
+            if (l.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) err = l[6..].Trim();
+        }
+        err ??= stderr.Split('\n').Select(x => x.Trim()).LastOrDefault(x => x.Length > 0);
+        if (string.IsNullOrEmpty(err)) return "Error: yt-dlp returned no output";
+        err = System.Text.RegularExpressions.Regex.Replace(err, @"^\[[^\]]+\]\s*[\w-]+:\s*", "");
+        if (err.Length > 300) err = err[..300] + "...";
+        string low = err.ToLowerInvariant();
+        string hint = "";
+        if (low.Contains("not a bot") || low.Contains("sign in") || low.Contains("cookies") || low.Contains("age") && low.Contains("confirm")
+            || low.Contains("login") || low.Contains("members-only") || low.Contains("private video"))
+            hint = "  ->  Add your cookies in the Player tab (Cookies section).";
+        else if (low.Contains("could not copy") && low.Contains("cookie"))
+            hint = "  ->  Close the browser, use Firefox, or export a cookies.txt instead.";
+        return "Error: " + err + hint;
+    }
+
+    private async Task<ResolvedStream?> ResolveWithYtDlpAsync(string url, bool allowSplit = true, bool skipBrowserCookies = false, string? playerClient = null)
+    {
+        _lastResolveUnsupported = false;
         // Wait for auto-download to complete before first use
         await _ensureYtDlpTask;
 
@@ -660,23 +1025,36 @@ public sealed class VideoPlayer : IDisposable
             // No -f flag: let yt-dlp pick the best available format per site.
             // "-f best" was broken for DASH-only sites (Reddit) — it selected a non-existent
             // pre-merged format and returned nothing. Without -f, yt-dlp picks correctly.
-            var psi = new ProcessStartInfo(ytdlp, $"{commonArgs} -j --no-playlist \"{url}\"")
+            var psi = new ProcessStartInfo(ytdlp)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError  = true,
                 UseShellExecute        = false,
                 CreateNoWindow         = true,
             };
+            // ArgumentList (not a string) so a hostile URL cannot inject yt-dlp flags such as --exec.
+            foreach (var a in WithCookieArgs(new[] { "--impersonate", "chrome", "--js-runtimes", jsRuntime, "--socket-timeout", "30", "-j", "--no-playlist" }.Concat(playerClient != null ? new[] { "--extractor-args", "youtube:player_client=" + playerClient } : Array.Empty<string>()), skipBrowserCookies).Append("--").Append(url))
+                psi.ArgumentList.Add(a);
 
             using var proc = Process.Start(psi);
-            if (proc == null) return null;
+            if (proc == null) { _status = "Error: could not start yt-dlp"; return null; }
 
-            // Read both stdout (JSON) and stderr (error messages) concurrently.
+            // Read both stdout (JSON) and stderr (error messages) concurrently, with a time limit so a
+            // stalled site check can never leave the player stuck on "Resolving...".
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();
             var stderrTask = proc.StandardError.ReadToEndAsync();
-            await Task.WhenAll(stdoutTask, proc.WaitForExitAsync());
-            string json   = stdoutTask.Result;
-            string stderr = stderrTask.IsCompleted ? stderrTask.Result : string.Empty;
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90)))
+            {
+                try { await proc.WaitForExitAsync(cts.Token); }
+                catch (OperationCanceledException)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    _status = "Error: yt-dlp timed out after 90 s (the site did not answer)";
+                    return null;
+                }
+            }
+            string json   = await stdoutTask;
+            string stderr = await stderrTask;
 
             // Surface JS-runtime warning — means deno.exe failed to load or is corrupted.
             if (stderr.Contains("No supported JavaScript runtime"))
@@ -684,13 +1062,35 @@ public sealed class VideoPlayer : IDisposable
 
             if (string.IsNullOrWhiteSpace(json))
             {
-                string errLine = stderr.Trim().Split('\n')[0].Trim();
-                _status = string.IsNullOrEmpty(errLine) ? "Error: yt-dlp returned no output" : $"Error: {errLine}";
+                // Chromium browsers (Chrome/Edge/Vivaldi/...) often cannot share their cookie database.
+                // Most videos do not need cookies, so retry once without them before reporting an error.
+                if (!skipBrowserCookies && string.IsNullOrWhiteSpace(CookiesFile) && !string.IsNullOrWhiteSpace(CookiesBrowser)
+                    && stderr.Contains("cookie", StringComparison.OrdinalIgnoreCase)
+                    && (stderr.Contains("Could not copy", StringComparison.OrdinalIgnoreCase)
+                        || stderr.Contains("Failed to decrypt", StringComparison.OrdinalIgnoreCase)
+                        || stderr.Contains("database is locked", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Plugin.Log.Warning("[FFXIV-TV] yt-dlp could not read browser cookies - retrying without them.");
+                    return await ResolveWithYtDlpAsync(url, allowSplit, skipBrowserCookies: true, playerClient: playerClient);
+                }
+                _status = FriendlyYtDlpError(stderr);
+                _lastResolveUnsupported = stderr.Contains("Unsupported URL", StringComparison.OrdinalIgnoreCase);
                 Plugin.Log.Warning($"[FFXIV-TV] yt-dlp returned no JSON. stderr: {stderr.Trim()}");
                 return null;
             }
 
             var obj = JObject.Parse(json);
+
+            // Best quality: pick the highest separate video stream (up to MaxQuality) plus the best audio
+            // stream. LibVLC plays the audio as an input-slave, so no ffmpeg merge is needed.
+            if (allowSplit && string.IsNullOrEmpty(obj["manifest_url"]?.ToString())
+                && PickBestAdaptive(obj) is { } adaptive)
+            {
+                Plugin.Log.Info($"[FFXIV-TV] yt-dlp best streams: {adaptive.Width}x{adaptive.Height}, separateAudio={adaptive.AudioUrl != null}");
+                return adaptive;
+            }
+
+            if (allowSplit) StreamInfo = "no split streams usable - using yt-dlp's default single stream";
 
             // Prefer manifest_url (DASH/HLS playlist) over url — it includes audio+video
             // for sites like Reddit that serve separate streams. LibVLC plays DASH natively.
@@ -768,14 +1168,16 @@ public sealed class VideoPlayer : IDisposable
         // /best: fallback to a single combined format if merging is impossible.
         string jsRuntime = File.Exists(DenoExePath) ? $"deno:{DenoExePath}" : "node";
         string commonArgs = $"--impersonate chrome --js-runtimes \"{jsRuntime}\" --socket-timeout 30";
-        var psi = new ProcessStartInfo(ytdlpPath,
-            $"{commonArgs} -f \"bestvideo+bestaudio/best\" -o - --no-playlist \"{url}\"")
+        var psi = new ProcessStartInfo(ytdlpPath)
         {
             RedirectStandardOutput = true,
             RedirectStandardError  = true,
             UseShellExecute        = false,
             CreateNoWindow         = true,
         };
+        foreach (var a in WithCookieArgs(new[] { "--impersonate", "chrome", "--js-runtimes", jsRuntime, "--socket-timeout", "30",
+                                  "-f", "bestvideo+bestaudio/best", "-o", "-", "--no-playlist" }).Append("--").Append(url))
+            psi.ArgumentList.Add(a);
 
         Process? proc;
         try { proc = Process.Start(psi); }
@@ -903,8 +1305,8 @@ public sealed class VideoPlayer : IDisposable
         try
         {
             _frameDirty    = true;
-            _transitioning = false; // new frame received — transition complete
-            _status        = "Playing";
+            if (_transitioning) _transitioning = false;
+            if (!ReferenceEquals(_status, "Playing")) _status = "Playing";
             _framesDecoded++;
 
             // A-B loop: when position reaches B, jump back to A.
@@ -936,6 +1338,7 @@ public sealed class VideoPlayer : IDisposable
         if (_player != null) _player.EndReached -= OnEndReached;
         Interlocked.Increment(ref _playVersion); // cancel any in-flight tasks
         Stop();
+        _proxy.Dispose();
         _player?.Dispose();
         _media?.Dispose();
         if (_pixelsHandle.IsAllocated) _pixelsHandle.Free();

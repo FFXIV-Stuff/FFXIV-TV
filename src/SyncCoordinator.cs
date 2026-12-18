@@ -27,6 +27,7 @@ public sealed class SyncCoordinator : IDisposable
     public int    Volume       { get => _vp.Volume; set => _vp.Volume = value; }
     public bool   Muted        { get => _vp.Muted;  set => _vp.Muted  = value; }
     public string VideoStatus  => _vp.Status;
+    public string StreamInfo   => _vp.StreamInfo;
     public bool   IsPlaying    => _vp.IsPlaying;
     public bool   IsPaused     => _vp.IsPaused;
     public float  Position     => _vp.Position;
@@ -35,6 +36,10 @@ public sealed class SyncCoordinator : IDisposable
     public float  LoopA        => _vp.LoopA;
     public float  LoopB        => _vp.LoopB;
     public bool   AbLoopActive => _vp.AbLoopActive;
+
+    public int    MaxQuality     { get => _vp.MaxQuality;     set => _vp.MaxQuality     = value; }
+    public string CookiesFile    { get => _vp.CookiesFile;    set => _vp.CookiesFile    = value; }
+    public string CookiesBrowser { get => _vp.CookiesBrowser; set => _vp.CookiesBrowser = value; }
 
     public string YtDlpPath
     {
@@ -80,8 +85,15 @@ public sealed class SyncCoordinator : IDisposable
 
     private void OnVideoEndOfMedia() => HandleEndOfMedia();
 
+    // Set by SyncManager: returns true when the Watch-Together room handles end-of-media.
+    public Func<bool>? EndOfMediaIntercept { get; set; }
+
+    // True while a Watch-Together guest: the room drives playback.
+    public bool WatchGuestMode { get; set; }
+
     private void HandleEndOfMedia()
     {
+        if (WatchGuestMode || (EndOfMediaIntercept?.Invoke() ?? false)) return;
         // Clients are driven by the host — don't auto-advance locally.
         if (Mode == NetworkMode.Client) return;
 
@@ -185,6 +197,9 @@ public sealed class SyncCoordinator : IDisposable
             _lastBroadcastUrl     = null;
         }
     }
+
+    // Reloads the current network video (new quality) and resumes at the same time.
+    public bool ReloadAtCurrentPosition() => _vp.ReloadAtCurrentPosition();
 
     public void Seek(float position)
     {

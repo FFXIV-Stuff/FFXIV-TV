@@ -16,3 +16,4 @@ ref/
 Microsoft.Web.WebView2.*.xml
 *-Analysis.md
 XivMediaPlayer/
+dist/

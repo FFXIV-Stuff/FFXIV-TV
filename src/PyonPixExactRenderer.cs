@@ -110,7 +110,9 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
     private ID3D11SamplerState?      _sampler;
     private ID3D11BlendState?        _blend;
     private ID3D11BlendState?        _blendOff;   // BlendEnable=false — direct RGBA write
-    private ID3D11Texture2D?         _fallbackTex; // 1x1 opaque grey placeholder
+    private ID3D11Texture2D?         _fallbackTex; // 1x1 opaque black (idle screen)
+    private ID3D11Texture2D?         _whiteTex;    // 1x1 opaque white (placement preview)
+    private ID3D11ShaderResourceView? _whiteSrv;
     private ID3D11ShaderResourceView? _fallbackSrv; // bound when _videoPlayer.FrameSrv is null
     private ID3D11DepthStencilState? _depthState;
     private ID3D11DepthStencilState? _dsNoDepth;
@@ -364,7 +366,8 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
             BindFlags         = BindFlags.ShaderResource,
         };
         // BGRA order = 0x80, 0x80, 0x80, 0xFF — mid-grey opaque.
-        var greyPixel = new byte[] { 0x80, 0x80, 0x80, 0xFF };
+        var greyPixel = new byte[] { 0x00, 0x00, 0x00, 0xFF };   // idle screen is black (a TV that is off)
+        var whitePixel = new byte[] { 0xFF, 0xFF, 0xFF, 0xFF };
         unsafe
         {
             fixed (byte* p = greyPixel)
@@ -374,6 +377,15 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
             }
         }
         _fallbackSrv = _device.CreateShaderResourceView(_fallbackTex);
+        unsafe
+        {
+            fixed (byte* p = whitePixel)
+            {
+                var subData = new SubresourceData { DataPointer = (nint)p, RowPitch = 4, SlicePitch = 4 };
+                _whiteTex = _device.CreateTexture2D(fallbackDesc, new[] { subData });
+            }
+        }
+        _whiteSrv = _device.CreateShaderResourceView(_whiteTex);
 
         // Reversed-Z (FFXIV): PyonPix flips LessEqual → GreaterEqual.
         _depthState = _device.CreateDepthStencilState(new DepthStencilDescription
@@ -398,6 +410,11 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
             FrontCounterClockwise = false,
             DepthClipEnable       = false,
             ScissorEnable         = false,
+            // Reverse-Z: a positive bias pulls the screen toward the camera, so it doesn't
+            // z-fight / clip into the furniture surface it is pinned to as the camera moves.
+            DepthBias             = 600,
+            SlopeScaledDepthBias  = 2.0f,
+            DepthBiasClamp        = 0f,
         });
     }
 
@@ -786,7 +803,8 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
         if (_screen == null || !_screen.Visible) return;
 
         _videoPlayer?.UploadFrame(_context);
-        var videoSrv = _videoPlayer?.FrameSrv ?? _fallbackSrv;
+        var videoSrv = (_config?.PlacementPreview == true && _whiteSrv != null) ? _whiteSrv
+                     : (_videoPlayer?.FrameSrv ?? _fallbackSrv);
 
         _dsvCache.TryGetValue(curDsvPtr, out var dsvItem);
         ID3D11DepthStencilView? drawDsv = dsvItem?.Dsv;
@@ -957,6 +975,8 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
         _sampler?.Dispose();     _sampler = null;
         _blend?.Dispose();       _blend = null;
         _blendOff?.Dispose();    _blendOff = null;
+        _whiteSrv?.Dispose(); _whiteSrv = null;
+        _whiteTex?.Dispose(); _whiteTex = null;
         _fallbackSrv?.Dispose(); _fallbackSrv = null;
         _fallbackTex?.Dispose(); _fallbackTex = null;
         _depthState?.Dispose();  _depthState = null;

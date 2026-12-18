@@ -7,7 +7,7 @@ using Dalamud.Plugin.Services;
 
 namespace FFXIVTv.Windows;
 
-public sealed class MainWindow
+public sealed partial class MainWindow
 {
     public bool IsVisible { get; set; } = false;
 
@@ -92,6 +92,16 @@ public sealed class MainWindow
             if (ImGui.BeginTabItem("Placement"))
             {
                 DrawScreenSection();
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("Watch Together"))
+            {
+                DrawWatchTogetherTab();
+                ImGui.EndTabItem();
+            }
+            if (ImGui.BeginTabItem("Screen & Furniture"))
+            {
+                DrawFurnitureTab();
                 ImGui.EndTabItem();
             }
             if (ImGui.BeginTabItem("Network"))
@@ -255,6 +265,26 @@ public sealed class MainWindow
         }
     }
 
+    // Playback status; errors (e.g. cookies needed) are shown in red and wrapped so the full text is readable.
+    private void DrawVideoStatus()
+    {
+        string st = _sync?.VideoStatus ?? "";
+        if (st.StartsWith("Error", StringComparison.OrdinalIgnoreCase) || st.StartsWith("Rejected", StringComparison.OrdinalIgnoreCase))
+        {
+            ImGui.NewLine();
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.45f, 0.4f, 1f));
+            ImGui.TextWrapped(st);
+            ImGui.PopStyleColor();
+        }
+        else ImGui.TextDisabled($"  [{st}]");
+        string info = _sync?.StreamInfo ?? "";
+        if (info.Length > 0)
+        {
+            ImGui.NewLine();
+            ImGui.TextDisabled("Stream: " + info);
+        }
+    }
+
     private void DrawVolumeMute()
     {
         bool muted = _config.Muted;
@@ -275,9 +305,9 @@ public sealed class MainWindow
         if (ImGui.SliderInt("Volume##vol", ref vol, 0, 100))
         {
             _config.Volume = vol;
-            if (_sync != null) _sync.Volume = vol;
-            _config.Save();
+            if (_sync != null) _sync.Volume = vol;   // applied live; the file is saved on release
         }
+        if (ImGui.IsItemDeactivatedAfterEdit()) _config.Save();
         if (muted) ImGui.EndDisabled();
     }
 
@@ -338,7 +368,7 @@ public sealed class MainWindow
         else if (_sync != null)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"  [{_sync.VideoStatus}]");
+            DrawVideoStatus();
         }
 
         if (!isClient) DrawScrubBar();
@@ -377,10 +407,72 @@ public sealed class MainWindow
         else if (_sync != null)
         {
             ImGui.SameLine();
-            ImGui.TextDisabled($"  [{_sync.VideoStatus}]");
+            DrawVideoStatus();
         }
 
         if (!isClient) DrawScrubBar();
+        DrawQualitySetting();
+        DrawCookieSettings();
+    }
+
+    private static readonly string[] QualityNames  = { "Best available", "2160p (4K)", "1440p", "1080p", "720p", "480p" };
+    private static readonly int[]    QualityValues = { 0, 2160, 1440, 1080, 720, 480 };
+
+    private void DrawQualitySetting()
+    {
+        int q = Math.Max(0, Array.IndexOf(QualityValues, _config.MaxQuality));
+        ImGui.SetNextItemWidth(180);
+        if (ImGui.Combo("Max quality##quality", ref q, QualityNames, QualityNames.Length))
+        {
+            _config.MaxQuality = QualityValues[q];
+            if (_sync != null)
+            {
+                _sync.MaxQuality = _config.MaxQuality;
+                // Apply right away: reload the playing video in the new quality, resuming at the same time.
+                if (_config.SyncMode != NetworkMode.Client) _sync.ReloadAtCurrentPosition();
+            }
+            _config.Save();
+        }
+        ImGui.SameLine();
+        ImGui.TextDisabled("(reloads the video at the same time; 4K is heavy on CPU)");
+    }
+
+    private string? _cookiesFileBuffer;
+    private static readonly string[] CookieBrowserNames = { "(none)", "chrome", "edge", "firefox", "brave", "opera", "vivaldi" };
+
+    // yt-dlp cookies: lets YouTube/other sites that demand a sign-in or bot check play.
+    private void DrawCookieSettings()
+    {
+        if (!ImGui.CollapsingHeader("Cookies (YouTube sign-in / bot check)##cookies")) return;
+        _cookiesFileBuffer ??= _config.CookiesFile;
+
+        ImGui.TextDisabled("cookies.txt (Netscape format, e.g. exported with a browser extension):");
+        ImGui.SetNextItemWidth(-60);
+        bool changed = ImGui.InputText("##cookiesfile", ref _cookiesFileBuffer, 512);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Clear##ck")) { _cookiesFileBuffer = string.Empty; changed = true; }
+        if (changed)
+        {
+            _config.CookiesFile = _cookiesFileBuffer.Trim().Trim('"');
+            if (_sync != null) _sync.CookiesFile = _config.CookiesFile;
+            _config.Save();
+        }
+        bool exists = _config.CookiesFile.Length > 0 && File.Exists(_config.CookiesFile);
+        if (_config.CookiesFile.Length > 0)
+            ImGui.TextColored(exists ? new Vector4(0.3f, 0.9f, 0.3f, 1f) : new Vector4(0.95f, 0.4f, 0.4f, 1f),
+                              exists ? "File found - used for every yt-dlp request." : "File not found.");
+
+        int idx = Math.Max(0, Array.IndexOf(CookieBrowserNames, string.IsNullOrEmpty(_config.CookiesBrowser) ? "(none)" : _config.CookiesBrowser));
+        ImGui.SetNextItemWidth(160);
+        if (ImGui.Combo("Or read from browser##ckbrowser", ref idx, CookieBrowserNames, CookieBrowserNames.Length))
+        {
+            _config.CookiesBrowser = idx == 0 ? string.Empty : CookieBrowserNames[idx];
+            if (_sync != null) _sync.CookiesBrowser = _config.CookiesBrowser;
+            _config.Save();
+        }
+        ImGui.TextWrapped("Only needed if YouTube asks to confirm you're not a bot. Pick the browser where you're logged in to YouTube.");
+        ImGui.Spacing();
+        ImGui.TextWrapped("Edge/Chrome often fail with 'Could not copy cookie database' (new Chromium encryption). Use Firefox, OR export a cookies.txt and point to it above.");
     }
 
     private void DrawBrowserControls()
@@ -508,6 +600,10 @@ public sealed class MainWindow
         }
     }
 
+    private bool   _scrubActive;
+    private float  _scrubValue;
+    private double _scrubHoldUntil;
+
     private void DrawScrubBar()
     {
         if (_sync == null) return;
@@ -522,43 +618,35 @@ public sealed class MainWindow
             : FormatTime(timeMs);
         ImGui.TextDisabled(timeLabel);
 
+        // While you drag (and briefly after releasing) the handle stays where you put it; the player's own
+        // position lags behind a seek and would otherwise pull the handle back. The jump happens on release.
         float pos = _sync.Position;
+        double now = ImGui.GetTime();
+        if (_scrubActive || now < _scrubHoldUntil) pos = _scrubValue;
 
         if (!hasLength) ImGui.BeginDisabled();
         ImGui.SetNextItemWidth(-1);
         if (ImGui.SliderFloat("##scrub", ref pos, 0f, 1f, ""))
-            _sync.Seek(pos);
+        {
+            _scrubValue = pos;
+            _scrubActive = true;
+        }
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            _scrubActive = false;
+            _scrubHoldUntil = now + 0.8;
+            _sync.Seek(_scrubValue);
+        }
+        else if (_scrubActive && !ImGui.IsItemActive()) _scrubActive = false;
         if (!hasLength) ImGui.EndDisabled();
+        if (_scrubActive && hasLength)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled(FormatTime((long)(_scrubValue * lengthMs)));
+        }
 
         if (!hasLength && ImGui.IsItemHovered())
             ImGui.SetTooltip("Seeking not available for live streams.");
-
-        if (ImGui.SmallButton("Set A")) _sync.SetLoopA();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mark loop start at current position.");
-
-        ImGui.SameLine();
-        if (ImGui.SmallButton("Set B")) _sync.SetLoopB();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mark loop end at current position.");
-
-        ImGui.SameLine();
-
-        bool loopOn = _sync.AbLoopActive;
-        if (loopOn) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.15f, 0.65f, 0.15f, 1f));
-        if (ImGui.SmallButton(loopOn ? "A-B: ON " : "A-B: OFF")) _sync.ToggleAbLoop();
-        if (loopOn) ImGui.PopStyleColor();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Toggle A-B loop.");
-
-        ImGui.SameLine();
-        if (ImGui.SmallButton("Clear")) _sync.ClearAbLoop();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Clear A and B points.");
-
-        if (_sync.LoopA > 0f || _sync.LoopB < 1f)
-        {
-            string aStr = hasLength ? FormatTime((long)(_sync.LoopA * lengthMs)) : $"{_sync.LoopA:P0}";
-            string bStr = hasLength ? FormatTime((long)(_sync.LoopB * lengthMs)) : $"{_sync.LoopB:P0}";
-            ImGui.SameLine();
-            ImGui.TextDisabled($"A: {aStr}  B: {bStr}");
-        }
     }
 
     private static string FormatTime(long ms)

@@ -218,5 +218,35 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public DepthMode DepthMode { get; set; } = DepthMode.Auto;
 
+    // Name of the housing preset currently applied (empty = none).
+    public string ActivePresetName { get; set; } = string.Empty;
+
+    // While placing the screen: show it solid white (instead of the video / black) so it is easy to see.
+    public bool PlacementPreview { get; set; } = false;
+
+    // Maximum video height for URL/YouTube playback (0 = best available).
+    public int MaxQuality { get; set; } = 0;
+
+    // Path to a Netscape cookies.txt for yt-dlp (YouTube sign-in / age / bot checks).
+    public string CookiesFile { get; set; } = string.Empty;
+    // Browser to read cookies from via yt-dlp --cookies-from-browser (empty = none).
+    public string CookiesBrowser { get; set; } = string.Empty;
+
+    // TCP port the embedded Watch-Together server listens on when you host from this PC.
+    // 0 = Cloudflare tunnel, 1 = direct (UPnP / public IP), 2 = VPN address (Radmin, ZeroTier...).
+    public int WatchHostMode { get; set; } = 0;
+    // Virtual-network IPv4 used for the invite code in VPN mode.
+    public string WatchVpnAddress { get; set; } = string.Empty;
+    public int WatchHostPort { get; set; } = 9835;
+
+    // Watch Together
+    // WebSocket URL of a self-hosted relay-server (ws:// or wss://).
+    public string WatchServerUrl { get; set; } = "ws://localhost:8080";
+
+    // Furniture pinning
+    public FurniturePin Pin { get; set; } = new FurniturePin();
+    public List<ScreenPreset> Presets { get; set; } = new List<ScreenPreset>();
+    public bool AutoLoadPreset { get; set; } = true;
+
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
 }

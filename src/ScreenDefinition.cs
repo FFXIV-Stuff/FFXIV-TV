@@ -28,6 +28,9 @@ public sealed class ScreenDefinition
     /// <summary>Height of the screen in game units.</summary>
     public float Height { get; set; } = 2.25f;
 
+    // Thickness (depth) of the screen box in game units.
+    public float Depth { get; set; } = 0.01f;
+
     /// <summary>Whether this screen is currently visible.</summary>
     public bool Visible { get; set; } = true;
 
@@ -47,7 +50,7 @@ public sealed class ScreenDefinition
 
         // Scale the unit quad to the configured width/height.
         // Thin Z scale (0.01) keeps it nearly flat while satisfying any box geometry.
-        var scale       = Matrix4x4.CreateScale(Width, Height, 0.01f);
+        var scale       = Matrix4x4.CreateScale(Width, Height, MathF.Max(Depth, 0.001f));
         var rotation    = Matrix4x4.CreateFromYawPitchRoll(yaw, pitch, roll);
         var translation = Matrix4x4.CreateTranslation(Center);
 

@@ -535,7 +535,13 @@ internal sealed class StatusApi : IDisposable
           "timeMs": {{vp?.TimeMs ?? -1}},
           "lengthMs": {{vp?.LengthMs ?? -1}},
           "volume": {{vp?.Volume ?? 0}},
-          "muted": {{B(vp?.Muted ?? false)}}
+          "muted": {{B(vp?.Muted ?? false)}},
+          "streamInfo": {{Q(vp?.StreamInfo)}},
+          "volumeSetMs": {{vp?.VolumeSetMs ?? 0}},
+          "volumeSetMsMax": {{vp?.VolumeSetMsMax ?? 0}},
+          "volumeSetCount": {{vp?.VolumeSetCount ?? 0}},
+          "vlcState": {{Q(vp?.VlcState)}},
+          "vlcLog": {{Q(vp?.VlcLog)}}
         }
         """;
     }
@@ -911,7 +917,7 @@ internal sealed class StatusApi : IDisposable
         ctx.Response.StatusCode      = statusCode;
         ctx.Response.ContentType     = "application/json";
         ctx.Response.ContentLength64 = bytes.Length;
-        ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*");
+        // No CORS header: web pages in the user's browser must not be able to read this local API.
         ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
         ctx.Response.OutputStream.Close();
     }

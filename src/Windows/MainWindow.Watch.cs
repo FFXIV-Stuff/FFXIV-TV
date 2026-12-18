@@ -417,12 +417,12 @@ public sealed partial class MainWindow
         }
 
         bool hideNoPreset = _config.HideScreenWithoutPreset;
-        if (ImGui.Checkbox("Hide the screen in housing areas with no saved preset##hidenopreset", ref hideNoPreset))
+        if (ImGui.Checkbox("Hide the screen anywhere that has no saved preset##hidenopreset", ref hideNoPreset))
         {
             _config.HideScreenWithoutPreset = hideNoPreset;
             changed = true;
         }
-        ImGui.TextDisabled("Always shown while hosting or joined to a Watch Together room. Turn this off to place a new screen.");
+        ImGui.TextDisabled("Always shown while hosting or joined to a Watch Together room. Turn this off to place a new screen, or save a preset to keep it here.");
 
         if (changed) _config.Save();
     }

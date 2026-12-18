@@ -72,6 +72,9 @@ public sealed unsafe class FurniturePinService : IDisposable
     public string LocationLabelNow { get; private set; } = "";
     public bool InHousing => LocationNow != null && !LocationNow.StartsWith("t:");
 
+    // Every place needs its own saved preset before the screen shows (unless the player turned the hiding off).
+    public bool NeedsPreset => LocationNow != null;
+
     public string Status { get; private set; } = "Not pinned";
 
     public bool   AutoFitOnPin  { get; set; } = true;

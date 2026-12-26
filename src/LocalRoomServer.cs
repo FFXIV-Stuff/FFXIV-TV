@@ -193,7 +193,11 @@ public sealed class LocalRoomServer : IDisposable
     public static bool TryDecodeTunnelInvite(string invite, out string wssUrl, out string roomCode)
     {
         wssUrl = ""; roomCode = "";
-        var parts = (invite ?? "").Trim().ToLowerInvariant().Split('/');
+        // Accept an invite pasted with a scheme or surrounding spaces, e.g. "https://name.ngrok-free.dev/AB3CD".
+        string clean = (invite ?? "").Trim().ToLowerInvariant();
+        foreach (var scheme in new[] { "wss://", "ws://", "https://", "http://" })
+            if (clean.StartsWith(scheme)) { clean = clean[scheme.Length..]; break; }
+        var parts = clean.Trim('/').Split('/');
         if (parts.Length != 2 || parts[0].Length is < 3 or > 80 || parts[1].Length != 5) return false;
         if (!parts[0].All(ch => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.')) return false;
         if (!parts[0].Contains('.')) return false;

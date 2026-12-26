@@ -96,10 +96,7 @@ public sealed partial class MainWindow
             ImGui.SetNextItemWidth(220);
             ImGui.InputText("##watchinvite", ref _watchInviteBuffer, 96);
             ImGui.SameLine();
-            bool canJoin = _watchInviteBuffer.Trim().Length >= 9;
-            if (!canJoin) ImGui.BeginDisabled();
             if (ImGui.Button("Join##watchjoininvite")) w.JoinInvite(_watchInviteBuffer);
-            if (!canJoin) ImGui.EndDisabled();
 
             ImGui.Spacing();
             if (ImGui.CollapsingHeader("Advanced: use a relay server##watchadv"))

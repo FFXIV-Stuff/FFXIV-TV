@@ -142,6 +142,7 @@ public sealed class SyncManager : IDisposable
 
     public void JoinInvite(string invite)
     {
+        if (string.IsNullOrWhiteSpace(invite)) { LastError = "Paste the invite code first."; return; }
         if (LocalRoomServer.TryDecodeTunnelInvite(invite, out var wss, out var troom))
         {
             Disconnect(full: true);

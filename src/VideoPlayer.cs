@@ -254,6 +254,8 @@ public sealed class VideoPlayer : IDisposable
     /// <summary>Seek to a position in the media (0 = start, 1 = end).</summary>
     public void Seek(float position) { if (_player != null) _player.Position = Math.Clamp(position, 0f, 1f); }
 
+    public void SetRate(float rate) { try { _player?.SetRate(rate); } catch { } }
+
     /// <summary>Current decoded frame texture dimensions (0×0 when no texture).</summary>
     public (int W, int H) TextureSize => (_texWidth, _texHeight);
 

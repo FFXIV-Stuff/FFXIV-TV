@@ -86,6 +86,7 @@ public sealed class SyncManager : IDisposable
     private double     _prevActual;
     private long       _prevActualTicks;
     private bool       _buffering;
+    private float      _rate = 1f;
 
     private bool   _hostLastPlaying;
     private double _hostLastTime;
@@ -347,14 +348,26 @@ public sealed class SyncManager : IDisposable
             _prevActual = actual;
             _prevActualTicks = nowTicks;
         }
-        if (_buffering) return;
+        if (_buffering) { SetGuestRate(1f); return; }
 
         double cooldown = (Stopwatch.GetTimestamp() - _lastCorrectionTicks) / (double)Stopwatch.Frequency;
-        if (Math.Abs(actual - expected) > DriftThresholdSeconds && cooldown > CorrectionCooldownSeconds)
+        double drift = actual - expected;
+        if (Math.Abs(drift) > DriftThresholdSeconds && cooldown > CorrectionCooldownSeconds)
         {
             SeekLocalSeconds(Math.Min(expected, len / 1000.0 - 0.5));
             _lastCorrectionTicks = Stopwatch.GetTimestamp();
+            SetGuestRate(1f);
         }
+        else if (!s.IsPlaying) SetGuestRate(1f);
+        else if (Math.Abs(drift) > 0.7) SetGuestRate(drift < 0 ? 1.05f : 0.95f);   // small drift: catch up by playing slightly faster or slower, no jump
+        else if (Math.Abs(drift) < 0.25) SetGuestRate(1f);
+    }
+
+    private void SetGuestRate(float rate)
+    {
+        if (Math.Abs(_rate - rate) < 0.001f) return;
+        _rate = rate;
+        _sync.SetRate(rate);
     }
 
     private static double ExpectedNow(RoomState s)
@@ -445,6 +458,7 @@ public sealed class SyncManager : IDisposable
         _sync.Play(url);
         _loadedUrl           = url;
         _loadedTicks         = Stopwatch.GetTimestamp();
+        SetGuestRate(1f);
         _lastCorrectionTicks = _loadedTicks;
     }
 
@@ -460,7 +474,7 @@ public sealed class SyncManager : IDisposable
     private void ClearRoom()
     {
         Role = WatchRole.None; RoomCode = ""; Members = 0; AllowGuestQueue = false;
-        Queue = Array.Empty<string>(); _state = null; HostScreen = null; _lastSentScreen = null;
+        Queue = Array.Empty<string>(); _state = null; HostScreen = null; _lastSentScreen = null; SetGuestRate(1f);
     }
 
 

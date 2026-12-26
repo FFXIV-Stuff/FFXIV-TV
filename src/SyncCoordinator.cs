@@ -201,6 +201,8 @@ public sealed class SyncCoordinator : IDisposable
     // Reloads the current network video (new quality) and resumes at the same time.
     public bool ReloadAtCurrentPosition() => _vp.ReloadAtCurrentPosition();
 
+    public void SetRate(float rate) => _vp.SetRate(rate);
+
     public void Seek(float position)
     {
         _vp.Seek(position);

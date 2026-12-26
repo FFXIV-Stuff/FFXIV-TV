@@ -55,6 +55,10 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
 
     // ── Hook state ────────────────────────────────────────────────────────────
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ResizeBuffersDelegate(nint chain, uint count, uint width, uint height, uint format, uint flags);
+    private Hook<ResizeBuffersDelegate>? _resizeHook;
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void OMSetRenderTargetsDelegate(
         nint pContext, uint numViews, nint* ppRtvArray, nint pDsv);
 
@@ -436,6 +440,7 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
         _omSetRtHook = _interop.HookFromAddress<OMSetRenderTargetsDelegate>(
             omSetRtAddr, OMSetRtDetour);
         _omSetRtHook.Enable();
+        InstallResizeHook();
     }
 
     // ── OMSetRenderTargets detour ────────────────────────────────────────────
@@ -757,6 +762,30 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
         return best;
     }
 
+    // ── Resize ───────────────────────────────────────────────────────────────
+    // The cached views include the screen buffer, and the game cannot resize it while any view of it
+    // is alive (high resolution screenshots silently stay at window size). Drop them all first; the
+    // OMSetRenderTargets detour collects them again afterwards.
+    private void InstallResizeHook()
+    {
+        var device = FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
+        if (device == null || device->SwapChain == null || device->SwapChain->DXGISwapChain == null) return;
+        var chainVtbl = *(nint**)device->SwapChain->DXGISwapChain;
+        _resizeHook = _interop.HookFromAddress<ResizeBuffersDelegate>(chainVtbl[13], ResizeBuffersDetour);
+        _resizeHook.Enable();
+    }
+
+    private int ResizeBuffersDetour(nint chain, uint count, uint width, uint height, uint format, uint flags)
+    {
+        try
+        {
+            ClearViews();
+            _resizeInProgress = true;
+        }
+        catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] releasing views before resize: {ex.Message}"); }
+        return _resizeHook!.Original(chain, count, width, height, format, flags);
+    }
+
     private void ClearViews()
     {
         _presentIndex = 0;
@@ -954,6 +983,9 @@ public sealed unsafe class PyonPixExactRenderer : IDisposable
     // ── Dispose ──────────────────────────────────────────────────────────────
     public void Dispose()
     {
+        _resizeHook?.Dispose();
+        _resizeHook = null;
+
         if (_omSetRtHook != null)
         {
             var deadline = Environment.TickCount64 + 2000;

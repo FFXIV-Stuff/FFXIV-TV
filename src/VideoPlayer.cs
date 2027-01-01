@@ -441,6 +441,7 @@ public sealed class VideoPlayer : IDisposable
         {
             _status = "Playing";
             Plugin.Log.Warning($"[FFXIV-TV] LibVLC EncounteredError. Recent: {VlcLog}");
+            TryResumeEarlyEnd("failed");
         };
         _libVlc.Log += (_, e) =>
         {
@@ -1076,6 +1077,8 @@ public sealed class VideoPlayer : IDisposable
                     return await ResolveWithYtDlpAsync(url, allowSplit, skipBrowserCookies: true, playerClient: playerClient);
                 }
                 _status = FriendlyYtDlpError(stderr);
+                if (skipBrowserCookies && string.IsNullOrWhiteSpace(CookiesFile) && !string.IsNullOrWhiteSpace(CookiesBrowser))
+                    _status += "  (Your " + CookiesBrowser + " cookies could not be read, so this ran without them. Close " + CookiesBrowser + " fully and try again.)";
                 _lastResolveUnsupported = stderr.Contains("Unsupported URL", StringComparison.OrdinalIgnoreCase);
                 Plugin.Log.Warning($"[FFXIV-TV] yt-dlp returned no JSON. stderr: {stderr.Trim()}");
                 return null;
@@ -1326,8 +1329,36 @@ public sealed class VideoPlayer : IDisposable
         }
     }
 
+    private int  _earlyEndRetries;
+    private long _earlyEndWindowTicks;
+
+    // True when the stream stopped far before its real end and a reload at the same spot was started.
+    private bool TryResumeEarlyEnd(string why)
+    {
+        try
+        {
+            long len = _player?.Length ?? 0, at = _player?.Time ?? 0;
+            string path = CurrentPath;
+            if (len > 30000 && at > 1000 && at < len - 10000 && !string.IsNullOrEmpty(path) && IsNetworkUrl(path))
+            {
+                long now = Environment.TickCount64;
+                if (now - _earlyEndWindowTicks > 120000) { _earlyEndWindowTicks = now; _earlyEndRetries = 0; }
+                if (_earlyEndRetries < 3)
+                {
+                    _earlyEndRetries++;
+                    Plugin.Log.Warning($"[FFXIV-TV] The stream {why} at {at / 1000}s of {len / 1000}s, reloading at the same spot ({_earlyEndRetries}/3)");
+                    _ = Task.Run(() => Play(path, forceRestart: true, resumeMs: at));
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private void OnEndReached(object? sender, EventArgs e)
     {
+        if (TryResumeEarlyEnd("ended early")) return;
         // Fire EndOfMedia on a background thread to get off LibVLC's callback thread.
         // The subscriber (SyncCoordinator) decides whether to loop, advance playlist, etc.
         _ = Task.Run(() => EndOfMedia?.Invoke());

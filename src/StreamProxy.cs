@@ -159,11 +159,13 @@ public sealed class StreamProxy : IDisposable
             if (isHead) return;
 
             // Stream the body chunk by chunk. The next chunk is requested while the current one is still
-            // being delivered, so there is no stall at each 10 MB boundary.
+            // being delivered, so there is no stall at each 10 MB boundary. A server that goes quiet
+            // mid-chunk is re-asked for the rest from the exact byte, so playback heals instead of freezing.
             long pos = start;
             var cur = first;
             var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(256 * 1024);
             Task<HttpResponseMessage?>? prefetch = null;
+            int stalls = 0;
             try
             {
                 while (true)
@@ -176,20 +178,46 @@ public sealed class StreamProxy : IDisposable
                         prefetch = Fetch(entry, nextFrom, ce0, ct);
                     }
 
-                    using (var body = await cur.Content.ReadAsStreamAsync(ct))
+                    bool chunkDone = false;
+                    while (!chunkDone)
                     {
-                        int n;
-                        while ((n = await body.ReadAsync(buf.AsMemory(), ct)) > 0)
+                        try
                         {
-                            if (last >= 0 && pos + n > last + 1) n = (int)(last + 1 - pos);
-                            await stream.WriteAsync(buf.AsMemory(0, n), ct);
-                            pos += n;
-                            if (last >= 0 && pos > last) break;
+                            using var body = await cur.Content.ReadAsStreamAsync(ct);
+                            while (true)
+                            {
+                                int n = await ReadUpstream(body, buf, ct);
+                                if (n <= 0) break;
+                                if (last >= 0 && pos + n > last + 1) n = (int)(last + 1 - pos);
+                                await stream.WriteAsync(buf.AsMemory(0, n), ct);
+                                pos += n;
+                                if (last >= 0 && pos > last) break;
+                            }
+                            chunkDone = true;
+                        }
+                        catch (UpstreamStall) when (stalls < 4 && !ct.IsCancellationRequested)
+                        {
+                            stalls++;
+                            Plugin.Log.Warning($"[FFXIV-TV] StreamProxy: the video server stopped sending at byte {pos}, asking again ({stalls}/4)");
+                            if (cur != first) cur.Dispose();
+                            if (prefetch != null) { try { (await prefetch)?.Dispose(); } catch { } prefetch = null; }
+                            long ceR = last >= 0 ? Math.Min(last, pos + ChunkSize - 1) : pos + ChunkSize - 1;
+                            var again = await Fetch(entry, pos, ceR, ct);
+                            if (again == null) { LastError = "the video server stopped responding"; return; }
+                            cur = again;
+                            nextFrom = pos + (cur.Content.Headers.ContentLength ?? ChunkSize);
+                            more = !(last >= 0 && nextFrom > last) && !(total >= 0 && nextFrom >= total);
+                            if (more)
+                            {
+                                long ce1 = last >= 0 ? Math.Min(last, nextFrom + ChunkSize - 1) : nextFrom + ChunkSize - 1;
+                                prefetch = Fetch(entry, nextFrom, ce1, ct);
+                            }
                         }
                     }
                     if (cur != first) cur.Dispose();
                     if (last >= 0 && pos > last) break;
                     if (last < 0 && total >= 0 && pos >= total) break;
+                    stalls = 0;
 
                     HttpResponseMessage? next;
                     if (prefetch != null && pos == nextFrom) { next = await prefetch; prefetch = null; }
@@ -214,6 +242,19 @@ public sealed class StreamProxy : IDisposable
         catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] StreamProxy: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    private sealed class UpstreamStall : Exception { }
+
+    // A read from the video server that gives up after 20 s of silence, so a dead connection cannot freeze playback.
+    private static async Task<int> ReadUpstream(Stream body, byte[] buf, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(20));
+        try { return await body.ReadAsync(buf.AsMemory(), cts.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new UpstreamStall(); }
+        catch (IOException) { throw new UpstreamStall(); }
+        catch (HttpRequestException) { throw new UpstreamStall(); }
+    }
+
     private async Task<HttpResponseMessage?> Fetch(Entry e, long from, long to, CancellationToken ct)
     {
         for (int attempt = 1; attempt <= 3; attempt++)
@@ -225,14 +266,16 @@ public sealed class StreamProxy : IDisposable
                     if (!kv.Key.Equals("Range", StringComparison.OrdinalIgnoreCase) && !kv.Key.Equals("Host", StringComparison.OrdinalIgnoreCase))
                         req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
                 req.Headers.TryAddWithoutValidation("Range", $"bytes={from}-{to}");
-                var resp = await e.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var hdr = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                hdr.CancelAfter(TimeSpan.FromSeconds(20));
+                var resp = await e.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, hdr.Token);
                 if (resp.StatusCode == HttpStatusCode.PartialContent || resp.StatusCode == HttpStatusCode.OK) return resp;
                 Plugin.Log.Warning($"[FFXIV-TV] StreamProxy upstream HTTP {(int)resp.StatusCode} for bytes {from}-{to} (attempt {attempt}/3)");
                 LastError = $"the video server answered HTTP {(int)resp.StatusCode}";
                 resp.Dispose();
                 if (resp.StatusCode == HttpStatusCode.Forbidden || resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.Gone) return null;
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { Plugin.Log.Warning($"[FFXIV-TV] StreamProxy upstream error: {ex.Message} (attempt {attempt}/3)"); LastError = "could not reach the video server (" + ex.Message + ")"; }
             await Task.Delay(300 * attempt, ct);
         }

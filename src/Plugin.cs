@@ -215,10 +215,16 @@ public sealed class Plugin : IDalamudPlugin
     private bool HiddenForNoPreset()
     {
         if (!Config.HideScreenWithoutPreset) return false;
-        // Someone hosting or joined to a room needs the screen even without a preset of their own.
-        if (_watch.Role != WatchRole.None || _sync.Mode == NetworkMode.Client) return false;
-        if (!_pin.NeedsPreset || _pin.LocationNow is not { } loc) return false;
-        return _pin.FindPreset(loc) == null;
+        if (_sync.Mode == NetworkMode.Client) return false;
+        bool videoActive = _sync.IsPlaying || _sync.IsPaused;
+        // The host of a room sees the screen while a video is loaded, so it is never an empty black panel.
+        if (_watch.Role == WatchRole.Host) return !videoActive && (_pin.LocationNow is not { } hl || _pin.FindPreset(hl) == null);
+        // Not known yet (area still loading): stay hidden rather than flash the default screen.
+        if (_pin.LocationNow is not { } loc) return true;
+        if (_pin.FindPreset(loc) != null) return false;
+        // A guest sees the screen only where the host put it, never the default screen somewhere else.
+        if (_watch.Role == WatchRole.Guest && _watch.HostScreen is { } hs && hs.Loc == loc) return !videoActive;
+        return true;
     }
     private ushort _videoZone;
 
